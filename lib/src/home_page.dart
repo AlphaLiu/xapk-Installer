@@ -37,6 +37,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _resultMessage = '';
   String _resultStatus = '';
   bool _confirmBlocked = false;
+  DateTime? _installStartedAt;
+  String _elapsedText = '—';
 
   final List<(String, String, String)> _logs = <(String, String, String)>[];
   StreamSubscription<Map<String, dynamic>>? _sub;
@@ -167,6 +169,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final message = (result['message'] ?? '').toString();
     await _engine.keepScreen(false);
     if (!mounted) return;
+    final started = _installStartedAt;
+    if (started != null) {
+      final d = DateTime.now().difference(started);
+      _elapsedText = d.inSeconds < 60
+          ? '${(d.inMilliseconds / 1000).toStringAsFixed(1)} s'
+          : '${d.inMinutes} 分 ${d.inSeconds % 60} 秒';
+    }
     setState(() {
       _busy = false;
       _resultStatus = status;
@@ -271,6 +280,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _resultMessage = '';
       _resultStatus = '';
       _confirmBlocked = false;
+      _installStartedAt = DateTime.now();
+      _elapsedText = '—';
     });
     await _engine.keepScreen(true);
     _addLog('installer', '提交会话：${ins.splits.length} 个 APK${writeObbs ? ' + ${ins.obbs.length} 个 OBB' : ''}');
@@ -325,6 +336,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _resultStatus = '';
       _busy = false;
       _confirmBlocked = false;
+      _installStartedAt = DateTime.now();
+      _elapsedText = '—';
     });
   }
 
@@ -596,8 +609,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       pinActions: false,
       <Widget>[
         const OkTitle(
-          title: '把 XAPK 装上手机',
-          lede: '选择分卷安装包，原样交给系统安装器。签名不变，可以覆盖已安装的应用。',
+          title: '把安装包装上手机',
+          lede: '选 .xapk / .apks / 单包 .apk，原样交给系统安装器。签名不变，可以覆盖已安装的应用。',
         ),
         _dropZone(),
         OkCard(
@@ -618,7 +631,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ],
       actions: <Widget>[
         OkButton.primary(
-          label: _busy ? '导入中…' : '选择 XAPK 文件',
+          label: _busy ? '导入中…' : '选择安装包',
           icon: Icons.folder_open_rounded,
           busy: _busy,
           onTap: _busy ? null : _pick,
@@ -658,7 +671,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 3),
             Text(
-              '从「下载」里选 .xapk，或让文件管理器打开',
+              '从「下载」里选 .xapk / .apk，或让文件管理器打开',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12, height: 1.45, color: c.text2),
             ),
@@ -762,7 +775,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onTap: _busy ? null : _install,
               ),
               OkButton.outline(
-                label: canWriteObbs && !_storageAllowed ? '仅写 OBB（先授权）' : '换一个 XAPK',
+                label: canWriteObbs && !_storageAllowed ? '仅写 OBB（先授权）' : '换一个安装包',
                 onTap: canWriteObbs && !_storageAllowed ? _writeObbsOnly : _pick,
               ),
             ],
@@ -1120,8 +1133,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (success)
           OkKeyValue(
             pairs: <(String, String)>[
-              ('耗时', '—'),
-              ('安装包', '$files 个${writeObbs ? ' · OBB ${_ins?.obbs.length} 个' : ''}'),
+              if (_elapsedText != '—') ('耗时', _elapsedText),
+              ('安装包', ins == null ? '—' : '$files 个${writeObbs ? ' · OBB ${_ins?.obbs.length} 个' : ''}'),
               ('当前版本', ins == null ? '—' : '${ins.versionName ?? '未知'} (${ins.versionCode})'),
             ],
           )
@@ -1161,7 +1174,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 },
               ),
               OkButton.outline(
-                label: _blockedByRom ? '打开系统设置' : '换一个 XAPK',
+                label: _blockedByRom ? '打开系统设置' : '换一个安装包',
                 onTap: () async {
                   if (_blockedByRom) {
                     await _engine.openInstallSettings();
@@ -1173,7 +1186,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ],
       footnote: success
-          ? '数据包已就位，可以直接启动。'
+          ? (_ins?.obbs.isNotEmpty == true
+              ? '数据包已就位，可以直接启动。'
+              : '安装已完成，可以直接启动。')
           : _blockedByRom
               ? '设置路径：应用管理 → 特殊权限 → 安装未知应用'
               : '换一个安装包再试，或换一台真机。',

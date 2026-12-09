@@ -33,6 +33,54 @@ object XapkReader {
     private val DENSITY_RE = Regex("(ldpi|mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi|nodpi|anydpi|tvdpi)", RegexOption.IGNORE_CASE)
     private val LOCALE_RE = Regex("^[a-z]{2}([-_][A-Za-z]{2,4})?$")
 
+    /**
+     * 直接选中的单包 APK：文件本身就是安装包，不再去 zip 里找 *.apk。
+     * 复用 [inspect] 的清单解析能力，只把 splits 换成「这一个文件」。
+     */
+    fun inspectApk(file: File): XapkInfo {
+        val axml = runCatching {
+            file.inputStream().use { ins -> Axml.readManifestFromZip(ins)?.let { Axml.parse(it) } }
+        }.getOrNull()
+        val fallbackName = file.name.removeSuffix(".apk").ifBlank { file.name }
+        return XapkInfo(
+            displayName = axml?.label?.takeIf { it.isNotBlank() } ?: fallbackName,
+            packageName = axml?.packageName,
+            versionName = axml?.versionName,
+            versionCode = axml?.versionCode ?: 0L,
+            minSdk = axml?.minSdk ?: 0,
+            iconEntry = launcherIconEntry(file),
+            splits = listOf(SplitApk(file.name, file.length(), "base", "基础包")),
+            obbs = emptyList(),
+        )
+    }
+
+    /** 从 APK 的 res/ 里挑一张最像启动图标的高密度 png。 */
+    private fun launcherIconEntry(file: File): String? = runCatching {
+        ZipFile(file).use { zip ->
+            zip.entries().asSequence()
+                .filter { !it.isDirectory && it.name.startsWith("res/") && it.name.endsWith(".png", true) }
+                .filter { n ->
+                    val lower = n.name.lowercase(Locale.ROOT)
+                    lower.contains("ic_launcher") || lower.contains("app_icon") || lower.contains("ic_app")
+                }
+                .maxByOrNull { densityScore(it.name) }
+                ?.name
+        }
+    }.getOrNull()
+
+    private fun densityScore(entryName: String): Int {
+        val lower = entryName.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("xxxhdpi") -> 640
+            lower.contains("xxhdpi") -> 480
+            lower.contains("xhdpi") -> 320
+            lower.contains("hdpi") -> 240
+            lower.contains("mdpi") -> 160
+            lower.contains("ldpi") -> 120
+            else -> 0
+        }
+    }
+
     fun inspect(file: File): XapkInfo {
         val splits = ArrayList<SplitApk>()
         val obbs = ArrayList<ObbEntry>()

@@ -75,7 +75,7 @@ class MainActivity : FlutterActivity() {
                     android.util.Log.d("XapkInstaller", "install: obbs=$withObbs file=$file exists=${file?.exists()}")
                     if (file == null) { result.error("no_file", "还没有选择 XAPK", null); return@setMethodCallHandler }
                     Thread {
-                        runCatching { XapkReader.inspect(file) }.onSuccess { info ->
+                        runCatching { inspectAny(file) }.onSuccess { info ->
                             android.util.Log.d("XapkInstaller", "install: re-inspected ${info.packageName} splits=${info.splits.size}")
                             main.post {
                                 result.success(true)
@@ -94,7 +94,7 @@ class MainActivity : FlutterActivity() {
                     if (file == null) { result.error("no_file", "还没有选择 XAPK", null); return@setMethodCallHandler }
                     Thread {
                         val r = runCatching {
-                            val info = XapkReader.inspect(file)
+                            val info = inspectAny(file)
                             Installer(this).writeObbs(file, info)
                         }
                         main.post { result.success(r.getOrElse { mapOf("ok" to false, "reason" to it.message) }) }
@@ -135,6 +135,11 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+
+    /** 选中的是单包 .apk 就直接当安装包，否则按 XAPK/APKS 压缩容器解析。 */
+    private fun inspectAny(file: File): XapkInfo =
+        if (file.name.endsWith(".apk", ignoreCase = true)) XapkReader.inspectApk(file)
+        else XapkReader.inspect(file)
 
     private fun permissionsMap(): Map<String, Any?> {
         val inst = Installer(this)
@@ -222,7 +227,7 @@ class MainActivity : FlutterActivity() {
         val display = Prefs.inboxDisplayName(this) ?: file.name
         Thread {
             val r = runCatching {
-                val info = XapkReader.inspect(file)
+                val info = inspectAny(file)
                 val installed = Installer(this).itemInfo(info.packageName)
                 val iconBytes = XapkReader.readIconEntry(file, info.iconEntry)
                 mapOf<String, Any?>(

@@ -216,31 +216,37 @@ class Installer(private val ctx: Context) {
                 val totalBytes = info.splits.sumOf { it.bytes }
                 val extractDir = File(ctx.cacheDir, "apks").apply { deleteRecursively(); mkdirs() }
 
-                // 1) 解出 split APK
-                Bridge.log("extract", "从 XAPK 解出 ${info.splits.size} 个 APK……")
+                // 1) 解出 split APK（直接选中的单包 apk 不用解）
                 val files = ArrayList<File>()
                 var done = 0L
-                val wanted = info.splits.associateBy { it.file }
-                ZipFile(xapk).use { zip ->
-                    for (e in zip.entries()) {
-                        if (e.isDirectory) continue
-                        val split = wanted[e.name] ?: continue
-                        val dest = File(extractDir, e.name.replace('/', '_'))
-                        zip.getInputStream(e).use { ins ->
-                            FileOutputStream(dest).use { out ->
-                                val buf = ByteArray(256 * 1024)
-                                while (true) {
-                                    val n = ins.read(buf)
-                                    if (n <= 0) break
-                                    out.write(buf, 0, n)
-                                    done += n
-                                    if (done % (8L * 1024 * 1024) < 256 * 1024) {
-                                        Bridge.progress("extract", done, totalBytes, "解包 ${e.name}")
+                val directApk = xapk.name.endsWith(".apk", ignoreCase = true) && info.splits.size == 1
+                if (directApk) {
+                    Bridge.log("extract", "单个 APK，跳过解包")
+                    files.add(xapk)
+                } else {
+                    Bridge.log("extract", "从 XAPK 解出 ${info.splits.size} 个 APK……")
+                    val wanted = info.splits.associateBy { it.file }
+                    ZipFile(xapk).use { zip ->
+                        for (e in zip.entries()) {
+                            if (e.isDirectory) continue
+                            val split = wanted[e.name] ?: continue
+                            val dest = File(extractDir, e.name.replace('/', '_'))
+                            zip.getInputStream(e).use { ins ->
+                                FileOutputStream(dest).use { out ->
+                                    val buf = ByteArray(256 * 1024)
+                                    while (true) {
+                                        val n = ins.read(buf)
+                                        if (n <= 0) break
+                                        out.write(buf, 0, n)
+                                        done += n
+                                        if (done % (8L * 1024 * 1024) < 256 * 1024) {
+                                            Bridge.progress("extract", done, totalBytes, "解包 ${e.name}")
+                                        }
                                     }
                                 }
                             }
+                            files.add(dest)
                         }
-                        files.add(dest)
                     }
                 }
                 Bridge.progress("extract", totalBytes, totalBytes, "解包完成，共 ${files.size} 个 APK")
