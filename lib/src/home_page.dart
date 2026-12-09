@@ -5,52 +5,50 @@ import 'package:material_ui/material_ui.dart';
 
 import 'engine.dart';
 import 'models.dart';
+import 'oi.dart';
 import 'theme.dart';
 
-enum Phase { idle, importing, inspected, installing }
-
-class LogLine {
-  final String phase;
-  final String message;
-  LogLine(this.phase, this.message);
-}
+/// 四个界面状态：空态 / 检查 / 安装中 / 结果（成功或失败）。
+enum Phase { idle, inspected, installing, done, failed }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, required this.themeController});
+
+  final ThemeController themeController;
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
-  final engine = XapkEngine();
+  final XapkEngine _engine = XapkEngine();
 
   Phase _phase = Phase.idle;
-  Inspection? _inspection;
-  Map<String, dynamic> _device = {};
-  bool _installAllowed = true;
-  bool _storageAllowed = true;
+  Inspection? _ins;
+  Map<String, dynamic>? _device;
+  bool _installAllowed = false;
+  bool _storageAllowed = false;
   bool _withObbs = true;
   bool _busy = false;
-
-  String _phaseLabel = '';
+  String _stage = '准备中';
   double _percent = 0;
-  String _message = '';
-  final List<LogLine> _logs = [];
-  final ScrollController _logScroll = ScrollController();
-
-  String? _resultStatus;
-  String? _resultMessage;
-  String? _resultPackage;
+  String _progressFile = '';
+  int _totalBytes = 0;
+  String _resultMessage = '';
+  String _resultStatus = '';
   bool _confirmBlocked = false;
 
+  final List<(String, String, String)> _logs = <(String, String, String)>[];
   StreamSubscription<Map<String, dynamic>>? _sub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _sub = engine.events.listen(_onEvent);
+    _sub = _engine.events.listen(_onEvent);
+    _sub?.onError((Object e, StackTrace s) {
+      _addLog('engine', '事件通道异常：$e');
+    });
     _bootstrap();
   }
 
@@ -58,7 +56,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _sub?.cancel();
-    _logScroll.dispose();
+    _engine.keepScreen(false);
     super.dispose();
   }
 
@@ -71,1153 +69,1148 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _bootstrap() async {
-    _device = await engine.deviceInfo();
-    await _refreshPermissions();
-    await _pullResult();
-    if (mounted) setState(() {});
+    try {
+      final device = await _engine.deviceInfo();
+      final perms = await _engine.permissions();
+      final last = await _engine.lastResult();
+      if (!mounted) return;
+      setState(() {
+        _device = device;
+        _installAllowed = perms['installAllowed'] == true || perms['install'] == true;
+        _storageAllowed = perms['storageAllowed'] == true || perms['storage'] == true;
+      });
+      if (last != null) {
+        await _applyResult(last, toast: false);
+      }
+    } catch (e) {
+      _addLog('engine', '初始化失败：$e');
+    }
   }
 
   Future<void> _refreshPermissions() async {
     try {
-      final p = await engine.permissions();
+      final perms = await _engine.permissions();
       if (!mounted) return;
       setState(() {
-        _installAllowed = p['installAllowed'] == true;
-        _storageAllowed = p['storageAllowed'] == true;
+        _installAllowed = perms['installAllowed'] == true || perms['install'] == true;
+        _storageAllowed = perms['storageAllowed'] == true || perms['storage'] == true;
       });
-    } catch (_) {}
+    } catch (_) {
+      // 忽略：下次回到前台再试
+    }
   }
 
   Future<void> _pullResult() async {
     try {
-      final r = await engine.lastResult();
-      if (r == null || !mounted) return;
-      setState(() {
-        _resultStatus = r['status'] as String?;
-        _resultMessage = r['message'] as String?;
-        _resultPackage = r['package'] as String?;
-        if (_resultStatus == 'success') {
-          _phase = Phase.inspected;
-        }
-      });
-      await _refreshInstalled();
-    } catch (_) {}
-  }
-
-  Future<void> _refreshInstalled() async {
-    final ins = _inspection;
-    if (ins?.packageName == null) return;
-    final info = await engine.installedInfo(ins!.packageName);
-    if (!mounted) return;
-    setState(() {
-      _inspection = Inspection(
-        displayName: ins.displayName,
-        packageName: ins.packageName,
-        versionName: ins.versionName,
-        versionCode: ins.versionCode,
-        minSdk: ins.minSdk,
-        icon: ins.icon,
-        splits: ins.splits,
-        obbs: ins.obbs,
-        installed: info['installed'] == true,
-        installedVersionName: info['versionName'] as String?,
-        installedVersionCode: (info['versionCode'] as num?)?.toInt(),
-        failure: null,
-      );
-    });
-  }
-
-  void _onEvent(Map<String, dynamic> e) {
-    final type = e['type'];
-    if (type == 'progress') {
-      final phase = e['phase'] as String? ?? '';
-      final pct = (e['percent'] as num?)?.toDouble() ?? 0;
-      final msg = e['message'] as String? ?? '';
-      if (!mounted) return;
-      setState(() {
-        _message = msg;
-        if (phase == 'import') {
-          _phaseLabel = '导入文件';
-          _percent = pct.clamp(0, 100) / 100;
-        } else if (phase == 'extract') {
-          _phase = Phase.installing;
-          _phaseLabel = '解包 split APK';
-          _percent = pct.clamp(0, 100) / 100;
-        } else if (phase == 'session') {
-          _phase = Phase.installing;
-          _phaseLabel = '写入安装会话';
-          _percent = pct.clamp(0, 100) / 100;
-        } else if (phase == 'obbs') {
-          _phaseLabel = '写入 OBB';
-          _percent = pct.clamp(0, 100) / 100;
-        }
-      });
-    } else if (type == 'log') {
-      final msg = e['message'] as String? ?? '';
-      if (msg.trim().isEmpty) return;
-      setState(() => _logs.add(LogLine(e['phase'] as String? ?? 'info', msg)));
-      _scrollLogs();
-    } else if (type == 'confirm') {
-      final blocked = e['blocked'] == true;
-      if (!mounted) return;
-      setState(() => _confirmBlocked = blocked);
-      if (blocked) {
-        // 广播拉起被 ROM 拦截：稍后用前台 Activity 再拉一次
-        Future<void>.delayed(const Duration(milliseconds: 700), () async {
-          final ok = await engine.retryConfirm();
-          if (!mounted) return;
-          if (ok) {
-            setState(() => _confirmBlocked = false);
-            _toast('已重新弹出系统安装确认');
-          }
-        });
-      }
-    } else if (type == 'result') {
-      final status = e['status'] as String?;
-      final msg = e['message'] as String?;
-      final pkg = e['package'] as String?;
-      engine.keepScreen(false);
-      if (!mounted) return;
-      setState(() {
-        _resultStatus = status;
-        _resultMessage = msg;
-        _resultPackage = pkg;
-        _busy = false;
-        _percent = status == 'success' ? 1 : _percent;
-        _phase = status == 'success' ? Phase.inspected : Phase.inspected;
-        _phaseLabel = '';
-      });
-      _refreshInstalled();
+      final last = await _engine.lastResult();
+      if (last != null && mounted) await _applyResult(last, toast: false);
+    } catch (_) {
+      // 忽略
     }
   }
 
-  void _scrollLogs() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_logScroll.hasClients) {
-        _logScroll.animateTo(
-          _logScroll.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
+  void _addLog(String phase, String message) {
+    final now = DateTime.now();
+    final time = '${now.hour.toString().padLeft(2, '0')}:'
+        '${now.minute.toString().padLeft(2, '0')}:'
+        '${now.second.toString().padLeft(2, '0')}';
+    if (!mounted) return;
+    final label = <String, String>{'installer': 'session', 'permit': 'perm'}[phase.toLowerCase()] ?? phase.toUpperCase();
+    setState(() {
+      _logs.add((label, time, message));
+      if (_logs.length > 400) _logs.removeAt(0);
+    });
+  }
+
+  void _onEvent(Map<String, dynamic> event) {
+    switch (event['type']) {
+      case 'progress':
+        final phase = (event['phase'] ?? '').toString();
+        final label = switch (phase) {
+          'import' => '导入文件',
+          'extract' => '解包 split APK',
+          'session' => '写入安装会话',
+          'obbs' => '写入 OBB',
+          _ => '处理中',
+        };
+        final percent = (event['percent'] as num?)?.toDouble() ?? 0;
+        if (!mounted) return;
+        setState(() {
+          _stage = label;
+          _percent = (percent / 100).clamp(0.0, 1.0);
+          if (_phase == Phase.idle || _phase == Phase.done || _phase == Phase.failed) {
+            _phase = Phase.installing;
+          }
+        });
+      case 'log':
+        _addLog((event['phase'] ?? 'app').toString(), (event['message'] ?? '').toString());
+      case 'confirm':
+        final blocked = event['blocked'] == true;
+        if (blocked && !_confirmBlocked) {
+          setState(() => _confirmBlocked = true);
+          _addLog('confirm', '系统确认页没有弹出，正在从当前界面重试');
+          Timer(const Duration(milliseconds: 700), () async {
+            try {
+              await _engine.retryConfirm();
+            } catch (_) {
+              // 忽略
+            }
+          });
+        }
+      case 'result':
+        _applyResult(event, toast: true);
+    }
+  }
+
+  Future<void> _applyResult(Map<String, dynamic> result, {required bool toast}) async {
+    final status = (result['status'] ?? '').toString();
+    final message = (result['message'] ?? '').toString();
+    await _engine.keepScreen(false);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _resultStatus = status;
+      _resultMessage = message.isEmpty ? (status == 'success' ? '安装成功' : '安装失败') : message;
+      _phase = status == 'success' ? Phase.done : Phase.failed;
+      if (status == 'success') {
+        _percent = 1;
+        _stage = '完成';
       }
     });
+    await _refreshPermissions();
+    final short = _resultMessage.length > 60 ? _resultMessage.substring(0, 60) : _resultMessage;
+    final alreadyLogged = _logs.isNotEmpty && _logs.last.$3.contains(short);
+    if (!alreadyLogged) _addLog('result', _resultMessage);
+    if (toast) _toast(_resultMessage);
   }
 
   Future<void> _pick() async {
     if (_busy) return;
-    setState(() {
-      _busy = true;
-      _phase = Phase.importing;
-      _phaseLabel = '导入文件';
-      _percent = 0;
-      _message = '正在打开文件选择器……';
-      _resultStatus = null;
-      _resultMessage = null;
-      _inspection = null;
-      _logs
-        ..clear()
-        ..add(LogLine('app', '选择 XAPK 文件'));
-    });
+    if (!_installAllowed) {
+      _toast('请先开启「安装未知应用」权限');
+      await _engine.openInstallSettings();
+      return;
+    }
+    setState(() => _busy = true);
     try {
-      final r = await engine.pick();
-      if (!mounted) return;
-      if (r['cancelled'] == true) {
-        setState(() {
-          _busy = false;
-          _phase = _inspection == null ? Phase.idle : Phase.inspected;
-          _phaseLabel = '';
-        });
-        if (r['error'] != null) _toast('导入失败：${r['error']}');
+      final res = await _engine.pick();
+      if (res['cancelled'] == true) {
+        setState(() => _busy = false);
         return;
       }
-      setState(() {
-        _percent = 1;
-        _message = '解析包信息……';
-        _phaseLabel = '解析';
-      });
-      await _inspectAndShow();
-    } catch (e) {
-      if (mounted) {
+      final err = res['error'];
+      if (err != null) {
+        _addLog('app', '导入失败：$err');
+        _toast('导入失败：$err');
         setState(() => _busy = false);
-        _toast('出错了：$e');
+        return;
       }
+      _addLog('app', '已导入 ${res['name']}（${humanSize((res['bytes'] as num?)?.toInt() ?? 0)}）');
+      final ins = await _engine.inspect();
+      if (!mounted) return;
+      // 空包（zip 里没有任何 apk）按解析失败处理，避免进入无内容的检查页
+      final failure = ins.failure ??
+          (ins.splits.isEmpty ? 'XAPK 里没有找到 APK，可能不是有效的安装包' : null);
+      setState(() {
+        _busy = false;
+        _ins = ins;
+        _logs.clear();
+        _withObbs = true;
+        _confirmBlocked = false;
+        _resultMessage = '';
+        _resultStatus = '';
+        _percent = 0;
+        _stage = '准备中';
+        _phase = failure != null ? Phase.failed : Phase.inspected;
+        if (failure != null) {
+          _resultStatus = 'failure';
+          _resultMessage = failure;
+        }
+      });
+      if (failure == null) {
+        _addLog('app', '已导入 ${res['name']}（${humanSize((res['bytes'] as num?)?.toInt() ?? 0)}）');
+        _addLog('parse', 'AndroidManifest · ${ins.splits.length} 个安装包');
+        _addLog('check', '${ins.packageName ?? '未知包名'} · versionCode ${ins.versionCode}');
+        _addLog(
+          'obb',
+          ins.obbs.isEmpty
+              ? '未发现 OBB 数据包'
+              : '${ins.obbs.length} 个数据包 · ${humanSize(ins.totalObbBytes)}',
+        );
+        _addLog(
+          'ready',
+          ins.installed
+              ? '可覆盖 ${ins.installedVersionName ?? ''}（${ins.installedVersionCode}）'
+              : '首次安装，等待确认',
+        );
+      }
+    } catch (e) {
+      _addLog('app', '选文件异常：$e');
+      _toast('选文件异常：$e');
+      if (mounted) setState(() => _busy = false);
     }
-  }
-
-  Future<void> _inspectAndShow() async {
-    final ins = await engine.inspect();
-    if (!mounted) return;
-    setState(() {
-      _inspection = ins;
-      _busy = false;
-      _phase = Phase.inspected;
-      _phaseLabel = '';
-      _percent = 0;
-      if (ins.failure != null) {
-        _resultStatus = 'failure';
-        _resultMessage = ins.failure;
-      }
-    });
   }
 
   Future<void> _install() async {
-    final ins = _inspection;
+    final ins = _ins;
     if (ins == null || _busy) return;
     if (!_installAllowed) {
-      _toast('需要先允许“安装未知应用”');
-      await engine.openInstallSettings();
+      _addLog('permit', '还没有「安装未知应用」权限，正在打开系统设置');
+      await _engine.openInstallSettings();
+      _toast('请允许本应用安装其他应用，然后返回');
       return;
     }
+    final writeObbs = _withObbs && _storageAllowed && ins.obbs.isNotEmpty;
     setState(() {
       _busy = true;
       _phase = Phase.installing;
-      _phaseLabel = '准备安装会话';
       _percent = 0;
-      _message = '';
-      _resultStatus = null;
-      _resultMessage = null;
-      _logs.add(LogLine('app', '开始安装：${ins.displayName}'));
+      _totalBytes = ins.totalApkBytes;
+      _stage = '创建安装会话';
+      _progressFile = '';
+      _resultMessage = '';
+      _resultStatus = '';
+      _confirmBlocked = false;
     });
+    await _engine.keepScreen(true);
+    _addLog('installer', '提交会话：${ins.splits.length} 个 APK${writeObbs ? ' + ${ins.obbs.length} 个 OBB' : ''}');
     try {
-      await engine.keepScreen(true);
-      await engine.install(obbs: _withObbs && _storageAllowed && ins.obbs.isNotEmpty);
+      await _engine.install(obbs: writeObbs);
     } catch (e) {
-      engine.keepScreen(false);
+      await _engine.keepScreen(false);
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _phase = Phase.inspected;
+        _phase = Phase.failed;
         _resultStatus = 'failure';
         _resultMessage = '$e';
       });
+      _addLog('result', '安装调用失败：$e');
     }
   }
 
   Future<void> _writeObbsOnly() async {
     if (_busy) return;
     if (!_storageAllowed) {
-      _toast('需要“所有文件访问权限”才能写入 OBB');
-      await engine.openStorageSettings();
+      await _engine.openStorageSettings();
+      _toast('需要「所有文件访问」权限才能写 OBB');
       return;
     }
-    setState(() {
-      _busy = true;
-      _resultStatus = null;
-      _resultMessage = null;
-      _logs.add(LogLine('app', '仅写入 OBB'));
-    });
+    setState(() => _busy = true);
     try {
-      final r = await engine.writeObbs();
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _resultStatus = r['ok'] == true ? 'success' : 'failure';
-        _resultMessage = r['ok'] == true ? 'OBB 已写入 Android/obb' : '写入失败：${r['reason']}';
-      });
+      await _engine.writeObbs();
+      _toast('OBB 已写入');
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _resultStatus = 'failure';
-        _resultMessage = '$e';
-      });
+      _toast('写 OBB 失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _launch() async {
-    final pkg = _resultPackage ?? _inspection?.packageName;
+    final pkg = _ins?.packageName ?? (_resultStatus == 'success' ? _ins?.packageName : null);
     if (pkg == null) return;
-    final ok = await engine.launch(pkg);
-    if (!ok) _toast('未找到可启动的入口');
-  }
-
-  void _toast(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    final ok = await _engine.launch(pkg);
+    if (!ok) _toast('系统没有找到可启动的界面');
   }
 
   void _reset() {
     setState(() {
       _phase = Phase.idle;
-      _inspection = null;
-      _resultStatus = null;
-      _resultMessage = null;
+      _ins = null;
       _logs.clear();
       _percent = 0;
+      _stage = '准备中';
+      _resultMessage = '';
+      _resultStatus = '';
+      _busy = false;
+      _confirmBlocked = false;
     });
   }
 
+  void _toast(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _copyLogs() {
+    if (_logs.isEmpty) return;
+    final text = _logs.map((l) => '${l.$2} ${l.$1.padRight(9)} ${l.$3}').join('\n');
+    Clipboard.setData(ClipboardData(text: text));
+    _toast('日志已复制');
+  }
+
+  String get _deviceLine {
+    final version = (_device?['release'] ?? _device?['android'])?.toString();
+    final sdk = _device?['sdk']?.toString();
+    if (version == null || sdk == null) return 'Android';
+    return 'Android $version · SDK $sdk';
+  }
+
+  // ───────────────────────────── 界面 ─────────────────────────────
+
   @override
   Widget build(BuildContext context) {
-    final ins = _inspection;
+    final c = context.ok;
+    final ins = _ins;
+
     return Scaffold(
+      backgroundColor: c.bg,
       body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _Header(device: _device),
-                if (!_installAllowed) _permissionBanner(),
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (ins == null && _phase != Phase.importing) _dropZone() else ...[
-                          if (_phase == Phase.importing) _importCard(),
-                          if (ins != null) ...[
-                            _packageCard(ins),
-                            if (_resultStatus != null) _resultCard(),
-                            const SizedBox(height: 14),
-                            if (ins.splits.isNotEmpty) _splitsPanel(ins),
-                            if (ins.obbs.isNotEmpty) ...[
-                              const SizedBox(height: 14),
-                              _obbsPanel(ins),
-                            ],
-                            const SizedBox(height: 14),
-                            _actionBar(ins),
-                          ],
-                        ],
-                        if (_phase == Phase.installing) ...[
-                          const SizedBox(height: 14),
-                          _progressCard(),
-                        ],
-                        const SizedBox(height: 14),
-                        _logPanel(),
-                        const SizedBox(height: 6),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+        child: Column(
+          children: <Widget>[
+            OkTopBar(
+              title: 'XAPK 安装器',
+              subtitle: _deviceLine,
+              onBack: _phase == Phase.idle ? null : _reset,
+              trailing: OkThemeButton(controller: widget.themeController),
             ),
-          ),
+            Expanded(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                switchInCurve: Curves.easeOutCubic,
+                child: KeyedSubtree(
+                  key: ValueKey<Phase>(_phase),
+                  child: switch (_phase) {
+                    Phase.idle => _installAllowed ? _idleView() : _gateView(),
+                    Phase.installing => _installingView(ins),
+                    Phase.done => _resultView(true, ins),
+                    Phase.failed => _resultView(false, ins),
+                    Phase.inspected => _inspectView(ins!),
+                  },
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  // ─────────────────────────── 首页 / 空态 ───────────────────────────
-
-  Widget _dropZone() {
-    return _Panel(
-      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 40),
-      child: Column(
-        children: [
-          Container(
-            width: 76,
-            height: 76,
-            decoration: BoxDecoration(
-              color: Palette.amberSoft,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: Palette.amber.withValues(alpha: 0.35)),
-            ),
-            child: const Icon(Icons.file_upload_outlined, size: 34, color: Palette.amber),
+  Widget _gateView() {
+    final c = context.ok;
+    final ready = _installAllowed;
+    return OkScreen(
+      <Widget>[
+        const OkTitle(
+          title: '先开启安装权限',
+          lede: 'Android 要求单独授权。没有这项权限，本应用无法安装任何应用。',
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+          decoration: BoxDecoration(
+            color: c.accentSoft,
+            borderRadius: BorderRadius.circular(18),
           ),
-          const SizedBox(height: 22),
-          const Text(
-            '把 XAPK 装上手机',
-            style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.lock_outline_rounded, size: 18, color: c.accentText),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '开启后返回本应用即可开始，选文件和安装都在本机完成。',
+                  style: TextStyle(fontSize: 12, height: 1.5, color: c.accentText),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
-          const Text(
-            '无需合并、无需电脑转码。直接读取 XAPK 里的 split APK，\n'
-            '用系统安装会话原样安装，签名与官方版本保持一致。',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Palette.muted, fontSize: 13, height: 1.6),
+        ),
+        OkCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: <Widget>[
+              _permTile(
+                icon: Icons.verified_user_outlined,
+                title: '安装未知应用',
+                sub: '允许把安装包交给系统安装器',
+                allowed: _installAllowed,
+                onTap: () async {
+                  await _engine.openInstallSettings();
+                },
+              ),
+              _permTile(
+                icon: Icons.sd_storage_outlined,
+                title: '读写 OBB 目录',
+                sub: '仅带数据包的应用需要',
+                allowed: _storageAllowed,
+                optional: true,
+                showDivider: true,
+                onTap: () async {
+                  await _engine.openStorageSettings();
+                },
+              ),
+            ],
           ),
-          const SizedBox(height: 26),
-          FilledButton.icon(
-            onPressed: _busy ? null : _pick,
-            icon: const Icon(Icons.folder_open, size: 20),
-            label: const Text('选择 .xapk 文件'),
-          ),
-          const SizedBox(height: 14),
-          const Text(
-            '支持 APKPure / APKMirror 下载的 XAPK、APKM、纯 split APK 包',
-            style: TextStyle(color: Palette.skip, fontSize: 11.5),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _importCard() {
-    return _Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const _SectionTitle(icon: Icons.downloading, title: '正在导入'),
-          const SizedBox(height: 14),
-          LinearProgressIndicator(
-            value: _percent > 0 ? _percent : null,
-            minHeight: 6,
-            borderRadius: BorderRadius.circular(3),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            _message.isEmpty ? '读取文件中……' : _message,
-            style: const TextStyle(color: Palette.muted, fontSize: 12.5),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ─────────────────────────── 包信息 ───────────────────────────
-
-  Widget _packageCard(Inspection ins) {
-    final ver = ins.versionName ?? '版本未知';
-    final code = ins.versionCode > 0 ? ' (${ins.versionCode})' : '';
-    return _Panel(
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+        ),
+        OkKeyValue(
+          pairs: <(String, String)>[
+            ('当前状态', ready ? '已授权，可以安装' : '缺少必填权限'),
+            ('设置路径', '应用管理 → 特殊权限'),
+            ('说明', '装的时候系统还会再问一次'),
+          ],
+        ),
+        OkCard(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _appIcon(ins),
-              const SizedBox(width: 14),
+            children: <Widget>[
+              _stepRow(1, '选择 .xapk / .apks / 单包 .apk 文件'),
+              _stepRow(2, '在系统弹窗里点「安装」'),
+              _stepRow(3, '装完可直接打开，数据保留'),
+            ],
+          ),
+        ),
+      ],
+      actions: <Widget>[
+        OkButton.primary(
+          label: _installAllowed ? '已开启，继续' : '去开启安装权限',
+          icon: _installAllowed ? Icons.check_rounded : Icons.settings_outlined,
+          onTap: () async {
+            if (_installAllowed) {
+              await _refreshPermissions();
+              return;
+            }
+            await _engine.openInstallSettings();
+            _toast('开启后返回本应用即可');
+          },
+        ),
+        OkButton.outline(
+          label: '刷新状态',
+          onTap: () async {
+            await _refreshPermissions();
+            _toast(_installAllowed ? '权限已就绪' : '还没有授权');
+          },
+        ),
+      ],
+      footnote: '开启后返回本应用会自动继续，不需要重新选文件。',
+      pinActions: false,
+    );
+  }
+
+  Widget _stepRow(int index, String text) {
+    final c = context.ok;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 20,
+            height: 20,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: c.fill, shape: BoxShape.circle),
+            child: Text(
+              '$index',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: c.text2,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(text, style: TextStyle(fontSize: 12.5, color: c.text2)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _permTile({
+    required IconData icon,
+    required String title,
+    required String sub,
+    required bool allowed,
+    required VoidCallback onTap,
+    bool optional = false,
+    bool showDivider = false,
+  }) {
+    final c = context.ok;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 13, 10, 13),
+          decoration: showDivider
+              ? BoxDecoration(border: Border(top: BorderSide(color: c.line)))
+              : null,
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: c.fill,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 17, color: c.text2),
+              ),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      ins.displayName.isEmpty ? '未知应用' : ins.displayName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, height: 1.25),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${ins.packageName ?? "包名未知"} · $ver$code',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Palette.muted, fontSize: 11.5, fontFamily: 'monospace'),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        _pill('${ins.splits.length} 个 APK'),
-                        _pill(humanSize(ins.totalApkBytes)),
-                        if (ins.minSdk > 0) _pill('minSdk ${ins.minSdk}'),
-                        if (ins.obbs.isNotEmpty) _pill('OBB ${humanSize(ins.totalObbBytes)}'),
-                        if (ins.installed) _pill('已安装', color: Palette.ok),
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: c.text,
+                          ),
+                        ),
+                        if (optional) ...<Widget>[
+                          const SizedBox(width: 6),
+                          Text('可选',
+                              style: TextStyle(fontSize: 11, color: c.text2)),
+                        ],
                       ],
                     ),
+                    const SizedBox(height: 2),
+                    Text(sub, style: TextStyle(fontSize: 11.5, color: c.text2)),
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
+              OkChip(
+                label: allowed ? '已允许' : '未允许',
+                tone: allowed ? OkChipTone.ok : OkChipTone.neutral,
+                dot: true,
+              ),
+              Icon(Icons.chevron_right_rounded, size: 18, color: c.text2),
             ],
           ),
-          if (ins.installed) ...[
-            const SizedBox(height: 12),
-            _updateNotice(ins),
-          ],
-        ],
+        ),
       ),
     );
   }
 
-  Widget _updateNotice(Inspection ins) {
-    final oldCode = ins.installedVersionCode ?? 0;
-    final newCode = ins.versionCode;
-    final isDowngrade = newCode > 0 && oldCode > 0 && newCode < oldCode;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Palette.panelAlt,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Palette.line),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            isDowngrade ? Icons.warning_amber_rounded : Icons.published_with_changes,
-            size: 16,
-            color: isDowngrade ? Palette.amber : Palette.ok,
+  Widget _idleView() {
+    final c = context.ok;
+    return OkScreen(
+      pinActions: false,
+      <Widget>[
+        const OkTitle(
+          title: '把 XAPK 装上手机',
+          lede: '选择分卷安装包，原样交给系统安装器。签名不变，可以覆盖已安装的应用。',
+        ),
+        _dropZone(),
+        OkCard(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              _hintRow(Icons.verified_user_outlined, '保留原签名', '不重新打包，装完仍是官方包'),
+              _hintRow(Icons.inventory_2_outlined, '分卷自动合并', 'base + ABI + 语言 + 密度一次装完'),
+              _hintRow(Icons.sd_storage_outlined, 'OBB 一并落盘', '有数据包的 XAPK 会自动写入'),
+            ],
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              isDowngrade
-                  ? '设备上已有更高版本 ${ins.installedVersionName ?? oldCode}，覆盖安装可能被系统拒绝'
-                  : '覆盖安装：${ins.installedVersionName ?? oldCode} → ${ins.versionName ?? newCode}',
-              style: TextStyle(
-                color: isDowngrade ? Palette.amber : Palette.muted,
-                fontSize: 12,
-                height: 1.4,
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+        Text(
+          '支持 .xapk / .apks / .apkm 分卷包，单包 APK 也可以直接选。',
+          style: TextStyle(fontSize: 11.5, height: 1.5, color: c.text2),
+        ),
+      ],
+      actions: <Widget>[
+        OkButton.primary(
+          label: _busy ? '导入中…' : '选择 XAPK 文件',
+          icon: Icons.folder_open_rounded,
+          busy: _busy,
+          onTap: _busy ? null : _pick,
+        ),
+      ],
+      footnote: '文件只在本机解包，不上传任何服务器。',
     );
   }
 
-  Widget _appIcon(Inspection ins) {
-    return Container(
-      width: 56,
-      height: 56,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: Palette.panelAlt,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Palette.line),
-      ),
-      child: ins.icon == null
-          ? const Icon(Icons.android, color: Palette.skip, size: 28)
-          : Image.memory(ins.icon!, gaplessPlayback: true, fit: BoxFit.cover),
-    );
-  }
-
-  // ─────────────────────────── 结果 ───────────────────────────
-
-  Widget _resultCard() {
-    final ok = _resultStatus == 'success';
-    final aborted = !ok &&
-        (_resultMessage?.contains('ABORTED') == true ||
-            _resultMessage?.contains('被取消') == true);
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
+  Widget _dropZone() {
+    final c = context.ok;
+    return GestureDetector(
+      onTap: _busy ? null : _pick,
       child: Container(
-        padding: const EdgeInsets.all(14),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 16),
         decoration: BoxDecoration(
-          color: ok ? Palette.ok.withValues(alpha: 0.08) : Palette.bad.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: (ok ? Palette.ok : Palette.bad).withValues(alpha: 0.4)),
+          color: c.card,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: c.line2, width: 1),
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(ok ? Icons.check_circle_outline : Icons.error_outline,
-                    size: 20, color: ok ? Palette.ok : Palette.bad),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        ok ? '安装完成' : '安装失败',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13.5,
-                          color: ok ? Palette.ok : Palette.bad,
-                        ),
-                      ),
-                      if (_resultMessage != null && _resultMessage!.isNotEmpty) ...[
-                        const SizedBox(height: 3),
-                        Text(
-                          _resultMessage!,
-                          style: const TextStyle(color: Palette.muted, fontSize: 12, height: 1.45),
-                        ),
-                      ],
-                      if (aborted) ...[
-                        const SizedBox(height: 6),
-                        const Text(
-                          '没看到系统确认弹窗？多半是系统拦截了后台弹窗，或你点了取消。'
-                          '再试一次即可；若反复如此，请在系统设置里允许本应用「显示弹出界面 / 后台弹出界面」。',
-                          style: TextStyle(color: Palette.muted, fontSize: 11.5, height: 1.45),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                if (ok) ...[
-                  TextButton(
-                    onPressed: _launch,
-                    child: const Text('打开应用', style: TextStyle(fontSize: 12.5)),
-                  ),
-                  TextButton(
-                    onPressed: _reset,
-                    child: const Text('完成', style: TextStyle(fontSize: 12.5)),
-                  ),
-                ],
-              ],
-            ),
-            if (!ok) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  FilledButton.tonal(
-                    onPressed: _busy ? null : _install,
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                    ),
-                    child: const Text('再试一次'),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: () => engine.openInstallSettings(),
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      textStyle: const TextStyle(fontSize: 12.5),
-                    ),
-                    child: const Text('安装权限设置'),
-                  ),
-                  if (_confirmBlocked) ...[
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: () async {
-                        final r = await engine.retryConfirm();
-                        if (!mounted) return;
-                        if (r) setState(() => _confirmBlocked = false);
-                        _toast(r ? '已重新弹出系统安装确认' : '没有待确认的安装会话');
-                      },
-                      child: const Text('继续安装', style: TextStyle(fontSize: 12.5)),
-                    ),
-                  ],
-                  const Spacer(),
-                  TextButton(
-                    onPressed: _reset,
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      textStyle: const TextStyle(fontSize: 12.5),
-                    ),
-                    child: const Text('收起'),
-                  ),
-                ],
+          children: <Widget>[
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: c.accentSoft,
+                borderRadius: BorderRadius.circular(16),
               ),
-            ],
+              child: Icon(Icons.unarchive_outlined, size: 24, color: c.accentText),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '点这里挑选文件',
+              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: c.text),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              '从「下载」里选 .xapk，或让文件管理器打开',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, height: 1.45, color: c.text2),
+            ),
           ],
         ),
       ),
     );
   }
 
-  // ─────────────────────────── splits ───────────────────────────
-
-  Widget _splitsPanel(Inspection ins) {
-    final groups = <String, List<SplitPart>>{};
-    for (final s in ins.splits) {
-      groups.putIfAbsent(s.type, () => []).add(s);
-    }
-    const order = ['base', 'abi', 'density', 'locale', 'feature'];
-    const titles = {
-      'base': '基础包',
-      'abi': '架构 ABI',
-      'density': '屏幕密度',
-      'locale': '语言资源',
-      'feature': '功能模块',
-    };
-    return _Panel(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _SectionTitle(
-            icon: Icons.widgets_outlined,
-            title: '安装内容',
-            trailing: Text(
-              '${ins.splits.length} 个 split',
-              style: const TextStyle(color: Palette.skip, fontSize: 11.5, fontFamily: 'monospace'),
-            ),
-          ),
-          const SizedBox(height: 8),
-          for (final k in order)
-            if (groups[k] != null) _splitGroup(titles[k] ?? k, k, groups[k]!),
-          const SizedBox(height: 4),
-          const Text(
-            '按名称推断的分组，仅供核对；实际安装由 PackageInstaller 原样提交。',
-            style: TextStyle(color: Palette.skip, fontSize: 11, height: 1.5),
-          ),
-          const SizedBox(height: 8),
-        ],
-      ),
-    );
-  }
-
-  Widget _splitGroup(String title, String type, List<SplitPart> parts) {
+  Widget _hintRow(IconData icon, String title, String body) {
+    final c = context.ok;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Column(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text(title, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-              const SizedBox(width: 8),
-              Text('${parts.length}',
-                  style: const TextStyle(color: Palette.skip, fontSize: 11, fontFamily: 'monospace')),
-            ],
-          ),
-          const SizedBox(height: 6),
-          ...parts.map((p) => Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  children: [
-                    _typeDot(type),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        p.shortName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Palette.muted,
-                          fontSize: 11.5,
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      humanSize(p.bytes),
-                      style: const TextStyle(
-                        color: Palette.skip,
-                        fontSize: 11,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ],
-                ),
-              )),
-        ],
-      ),
-    );
-  }
-
-  Widget _typeDot(String type) {
-    final color = switch (type) {
-      'base' => Palette.amber,
-      'abi' => const Color(0xFF7AA2F7),
-      'density' => const Color(0xFF9ECE6A),
-      'locale' => const Color(0xFFBB9AF7),
-      _ => Palette.skip,
-    };
-    return Container(
-      width: 6,
-      height: 6,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-    );
-  }
-
-  // ─────────────────────────── OBB ───────────────────────────
-
-  Widget _obbsPanel(Inspection ins) {
-    return _Panel(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _SectionTitle(
-            icon: Icons.sd_storage_outlined,
-            title: 'OBB 数据包',
-            trailing: Text(
-              humanSize(ins.totalObbBytes),
-              style: const TextStyle(color: Palette.skip, fontSize: 11.5, fontFamily: 'monospace'),
-            ),
-          ),
-          const SizedBox(height: 8),
-          ...ins.obbs.map((o) => Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  children: [
-                    const Icon(Icons.insert_drive_file_outlined, size: 13, color: Palette.skip),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        o.shortName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: Palette.muted, fontSize: 11.5, fontFamily: 'monospace'),
-                      ),
-                    ),
-                    Text(humanSize(o.bytes),
-                        style: const TextStyle(
-                            color: Palette.skip, fontSize: 11, fontFamily: 'monospace')),
-                  ],
-                ),
-              )),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _storageAllowed
-                      ? '安装成功后写入 /sdcard/Android/obb/${ins.packageName}'
-                      : '缺少“所有文件访问权限”，OBB 无法写入',
-                  style: TextStyle(
-                    color: _storageAllowed ? Palette.skip : Palette.amber,
-                    fontSize: 11,
-                    height: 1.45,
+        children: <Widget>[
+          Icon(icon, size: 15, color: c.text2),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: <InlineSpan>[
+                  TextSpan(
+                    text: '$title　',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text),
                   ),
-                ),
+                  TextSpan(
+                    text: body,
+                    style: TextStyle(fontSize: 12.5, color: c.text2),
+                  ),
+                ],
               ),
-              if (!_storageAllowed)
-                TextButton(
-                  onPressed: engine.openStorageSettings,
-                  child: const Text('去授权', style: TextStyle(fontSize: 12)),
-                ),
-            ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  // ─────────────────────────── 操作区 ───────────────────────────
+  Widget _inspectView(Inspection ins) {
+    final canWriteObbs = ins.obbs.isNotEmpty;
+    final blocked = !_installAllowed;
 
-  Widget _actionBar(Inspection ins) {
-    final running = _phase == Phase.installing || _busy;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (ins.obbs.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: Checkbox(
-                    value: _withObbs && _storageAllowed,
-                    onChanged: _storageAllowed && ins.obbs.isNotEmpty
-                        ? (v) => setState(() => _withObbs = v ?? false)
-                        : null,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: GestureDetector(
-                    onTap: () => setState(() => _withObbs = !_withObbs),
-                    child: Text(
-                      '安装时一并写入 OBB（${humanSize(ins.totalObbBytes)}）',
-                      style: const TextStyle(color: Palette.muted, fontSize: 12.5),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: running ? null : _install,
-                icon: Icon(_installAllowed ? Icons.system_update_alt : Icons.lock_outline, size: 19),
-                label: Text(ins.installed ? '覆盖安装' : '安装到设备'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            OutlinedButton(
-              onPressed: running ? null : _pick,
-              child: const Text('换一个'),
-            ),
-          ],
+    return OkScreen(
+      <Widget>[
+        OkTitle(
+          title: blocked ? '还差一步' : '准备安装',
+          lede: blocked
+              ? '允许本应用安装未知应用后，就能把 XAPK 交给系统。'
+              : '确认无误后交给系统安装器，签名与原应用保持一致。',
         ),
-        if (ins.obbs.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          TextButton.icon(
-            onPressed: running ? null : _writeObbsOnly,
-            icon: const Icon(Icons.sd_storage_outlined, size: 16),
-            label: const Text('只写 OBB（装完再补数据）', style: TextStyle(fontSize: 12.5)),
+        OkAppTile(
+          name: ins.displayName,
+          packageName: ins.packageName ?? '',
+          iconBytes: ins.icon,
+          chip: ins.installed
+              ? OkChip(label: '已安装 ${ins.installedVersionName ?? ''}', tone: OkChipTone.ok, dot: true)
+              : null,
+        ),
+        if (blocked) _permissionRows(ins),
+        if (blocked) _hintWell('开启后返回本应用，会继续刚才那次安装，不用重新选文件。'),
+        if (blocked && ins.splits.isNotEmpty)
+          OkKeyValue(
+            pairs: <(String, String)>[
+              ('待安装', '${ins.displayName} ${ins.versionName ?? ''}'),
+              ('包名', ins.packageName ?? '未知'),
+              ('已安装', ins.installedVersionName == null
+                  ? '未安装'
+                  : '${ins.installedVersionName} (${ins.installedVersionCode})'),
+              ('安装包', '${ins.splits.length} 个 · ${humanSize(ins.totalApkBytes)}'),
+            ],
           ),
+        if (!blocked) ...<Widget>[
+          _factsRow(ins),
+          if (canWriteObbs) _obbToggle(ins),
+          _partsSection(ins),
+          _statusLine(ins, canWriteObbs),
+          if (_logs.isNotEmpty) OkLogPanel(lines: _logs, maxHeight: 220, onCopy: _copyLogs),
         ],
       ],
-    );
-  }
-
-  // ─────────────────────────── 进度 & 日志 ───────────────────────────
-
-  Widget _progressCard() {
-    return _Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
+      actions: blocked
+          ? <Widget>[
+              OkButton.primary(
+                label: '去开启',
+                icon: Icons.settings_outlined,
+                onTap: () async {
+                  await _engine.openInstallSettings();
+                  _toast('打开后请允许「安装未知应用」');
+                },
               ),
-              const SizedBox(width: 10),
-              Text(
-                _phaseLabel.isEmpty ? '正在安装' : _phaseLabel,
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+              OkButton.outline(
+                label: '稍后',
+                onTap: () => _toast('系统会在安装时再次确认'),
               ),
-              const Spacer(),
-              Text(
-                '${(_percent * 100).clamp(0, 100).toStringAsFixed(0)}%',
-                style: const TextStyle(
-                  color: Palette.amber,
-                  fontFamily: 'monospace',
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
+            ]
+          : <Widget>[
+              OkButton.primary(
+                label: ins.isUpdate ? '覆盖安装' : '安装到设备',
+                icon: Icons.arrow_downward_rounded,
+                busy: _busy,
+                onTap: _busy ? null : _install,
+              ),
+              OkButton.outline(
+                label: canWriteObbs && !_storageAllowed ? '仅写 OBB（先授权）' : '换一个 XAPK',
+                onTap: canWriteObbs && !_storageAllowed ? _writeObbsOnly : _pick,
               ),
             ],
-          ),
-          const SizedBox(height: 12),
-          LinearProgressIndicator(
-            value: _percent <= 0 ? null : _percent.clamp(0, 1),
-            minHeight: 6,
-            borderRadius: BorderRadius.circular(3),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            _message.isEmpty ? '等待系统确认安装弹窗……' : _message,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Palette.muted, fontSize: 12),
-          ),
-        ],
-      ),
+      footnote: blocked
+          ? '设置路径：应用管理 → 特殊权限 → 安装未知应用'
+          : (ins.isUpdate
+              ? '将覆盖安装 ${ins.installedVersionName} · 签名保持一致'
+              : '安装后由系统弹窗确认，请保持屏幕常亮'),
     );
   }
 
-  Widget _logPanel() {
-    return _Panel(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.terminal, size: 14, color: Palette.skip),
-              const SizedBox(width: 6),
-              const Text(
-                '运行日志',
-                style: TextStyle(fontSize: 11.5, color: Palette.skip, fontWeight: FontWeight.w600),
-              ),
-              const Spacer(),
-              if (_logs.isNotEmpty) ...[
-                GestureDetector(
-                  onTap: () async {
-                    await Clipboard.setData(ClipboardData(
-                      text: _logs
-                          .map((l) => '${l.phase.padRight(8)}│ ${l.message}')
-                          .join('\n'),
-                    ));
-                    _toast('日志已复制');
-                  },
-                  child: const Text(
-                    '复制',
-                    style: TextStyle(fontSize: 11, color: Palette.skip),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                GestureDetector(
-                  onTap: () => setState(_logs.clear),
-                  child: const Text(
-                    '清空',
-                    style: TextStyle(fontSize: 11, color: Palette.skip),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 6),
-          Container(
-            height: 132,
-            decoration: BoxDecoration(
-              color: const Color(0xFF0C0F13),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Palette.line),
-            ),
-            child: _logs.isEmpty
-                ? const Center(
-                    child: Text('暂无输出', style: TextStyle(color: Palette.skip, fontSize: 11)),
-                  )
-                : ListView.builder(
-                    controller: _logScroll,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    itemCount: _logs.length,
-                    itemBuilder: (_, i) {
-                      final l = _logs[i];
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: Text(
-                          '${l.phase.padRight(8)}│ ${l.message}',
-                          style: mono.copyWith(color: Palette.muted),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ─────────────────────────── 通用件 ───────────────────────────
-
-  Widget _permissionBanner() {
+  Widget _hintWell(String text) {
+    final c = context.ok;
     return Container(
-      margin: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
       decoration: BoxDecoration(
-        color: Palette.amber.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Palette.amber.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.shield_outlined, size: 18, color: Palette.amber),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Text(
-              '还没允许“安装未知应用”。点右侧授权后返回，就能开始安装。',
-              style: TextStyle(color: Palette.text, fontSize: 12, height: 1.4),
-            ),
-          ),
-          TextButton(
-            onPressed: () async {
-              await engine.openInstallSettings();
-            },
-            child: const Text('去授权', style: TextStyle(fontSize: 12.5)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _pill(String text, {Color? color}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-      decoration: BoxDecoration(
-        color: (color ?? Palette.skip).withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: (color ?? Palette.skip).withValues(alpha: 0.3)),
+        color: c.well,
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Text(
         text,
-        style: TextStyle(
-          color: color ?? Palette.muted,
-          fontSize: 10.5,
-          fontFamily: 'monospace',
-          fontWeight: FontWeight.w600,
-        ),
+        style: TextStyle(fontSize: 12, height: 1.5, color: c.text2),
       ),
     );
   }
-}
 
-// ─────────────────────────── 无状态小组件 ───────────────────────────
-
-class _Panel extends StatelessWidget {
-  final Widget child;
-  final EdgeInsets padding;
-  const _Panel({required this.child, this.padding = const EdgeInsets.all(16)});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: Palette.panel,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Palette.line),
-      ),
-      child: child,
-    );
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final Widget? trailing;
-  const _SectionTitle({required this.icon, required this.title, this.trailing});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 15, color: Palette.amber),
-        const SizedBox(width: 7),
-        Text(
-          title,
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: -0.1),
-        ),
-        const Spacer(),
-        ?trailing,
-      ],
-    );
-  }
-}
-
-class _Header extends StatelessWidget {
-  final Map<String, dynamic> device;
-  const _Header({required this.device});
-
-  @override
-  Widget build(BuildContext context) {
-    final sdk = device['sdk'];
-    final release = device['release'];
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
-      child: Row(
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: Palette.amber,
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: const Icon(Icons.android, size: 22, color: Color(0xFF1A1204)),
+  Widget _permissionRows(Inspection ins) {
+    final c = context.ok;
+    Widget row(IconData icon, String title, String sub, Widget chip) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: c.line)),
           ),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'XAPK 安装器',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+          child: Row(
+            children: <Widget>[
+              Icon(icon, size: 16, color: c.text2),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(title,
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text)),
+                    const SizedBox(height: 2),
+                    Text(sub, style: TextStyle(fontSize: 11.5, height: 1.4, color: c.text2)),
+                  ],
+                ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                sdk == null ? 'split APK · 保留原签名' : 'Android ${release ?? ''} · SDK $sdk · 保留原签名',
-                style: const TextStyle(color: Palette.skip, fontSize: 11, fontFamily: 'monospace'),
-              ),
+              const SizedBox(width: 8),
+              chip,
             ],
           ),
-          const Spacer(),
-          Tooltip(
-            message: '通过 PackageInstaller 多 APK 会话安装，保留原签名',
-            child: Container(
-              padding: const EdgeInsets.all(7),
-              decoration: BoxDecoration(
-                color: Palette.panelAlt,
-                borderRadius: BorderRadius.circular(7),
-                border: Border.all(color: Palette.line),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.verified_user_outlined, size: 13, color: Palette.ok),
-                  SizedBox(width: 4),
-                  Text(
-                    'PI',
-                    style: TextStyle(
-                      color: Palette.muted,
-                      fontSize: 10,
-                      fontFamily: 'monospace',
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
+        );
+
+    return OkCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: Row(
+              children: <Widget>[
+                Text('所需权限',
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: c.text)),
+                const Spacer(),
+                Text('${(_installAllowed ? 1 : 0) + (_storageAllowed ? 1 : 0)} / ${1 + (ins.obbs.isNotEmpty ? 1 : 0)}',
+                    style: TextStyle(fontSize: 11.5, color: c.text2)),
+              ],
             ),
+          ),
+          row(Icons.android_rounded, '安装未知应用', '用于把多包安装交给系统安装器',
+              OkChip(label: _installAllowed ? '已允许' : '未允许',
+                  tone: _installAllowed ? OkChipTone.ok : OkChipTone.warn,
+                  dot: true)),
+          if (ins.obbs.isNotEmpty)
+            row(Icons.sd_storage_outlined, '读写 OBB 目录', '仅有数据包的游戏需要',
+                OkChip(label: _storageAllowed ? '已允许' : '未允许',
+                    tone: _storageAllowed ? OkChipTone.ok : OkChipTone.warn,
+                    dot: true)),
+        ],
+      ),
+    );
+  }
+
+  Widget _factsRow(Inspection ins) {
+    final c = context.ok;
+    Widget cell(String label, String value) => Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(label, style: TextStyle(fontSize: 11, color: c.text2)),
+                const SizedBox(height: 3),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: c.text,
+                    fontFamily: 'monospace',
+                    fontFamilyFallback: kMonoFallback,
+                    fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+
+    return OkCard(
+      padding: EdgeInsets.zero,
+      child: IntrinsicHeight(
+        child: Row(
+          children: <Widget>[
+            cell('版本', '${ins.versionName ?? '未知'} (${ins.versionCode})'),
+            VerticalDivider(width: 1, thickness: 1, color: c.line),
+            cell('大小', humanSize(ins.totalApkBytes)),
+            VerticalDivider(width: 1, thickness: 1, color: c.line),
+            cell('最低系统', ins.minSdk == 0 ? '未知' : 'SDK ${ins.minSdk}'),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _obbToggle(Inspection ins) {
+    final c = context.ok;
+    return OkCard(
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.sd_storage_outlined, size: 16, color: c.text2),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('OBB 数据包 ${ins.obbs.length} 个 · ${humanSize(ins.totalObbBytes)}',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.text)),
+                const SizedBox(height: 2),
+                Text(_storageAllowed ? '安装时一并写入 /sdcard/Android/obb' : '需要「所有文件访问」权限才能写入',
+                    style: TextStyle(fontSize: 11.5, color: c.text2)),
+              ],
+            ),
+          ),
+          Switch(
+            value: _withObbs,
+            onChanged: (v) => setState(() => _withObbs = v),
+            activeThumbColor: const Color(0xFF1B1C22),
+            activeTrackColor: c.accent,
           ),
         ],
       ),
     );
+  }
+
+  Widget _partsSection(Inspection ins) {
+    final c = context.ok;
+    final splits = List<SplitPart>.of(ins.splits);
+    (String, Color) tagOf(SplitPart p) => switch (p.type) {
+          'base' => ('BASE', c.accentText),
+          'abi' => ('ABI', c.okText),
+          'density' => ('DPI', c.text2),
+          'locale' => ('LANG', c.text2),
+          _ => ('FEAT', c.text2),
+        };
+    splits.sort((a, b) => a.type == 'base' ? -1 : (b.type == 'base' ? 1 : a.type.compareTo(b.type)));
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        OkSectionHead(title: '安装内容', count: '${splits.length} 个安装包'),
+        Container(
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: c.line),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 148),
+            child: SingleChildScrollView(
+              child: Column(
+                children: <Widget>[
+                  for (int i = 0; i < splits.length; i++)
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                      decoration: BoxDecoration(
+                        border: i == 0 ? null : Border(top: BorderSide(color: c.line)),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Container(
+                            width: 42,
+                            height: 19,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: c.fill,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              tagOf(splits[i]).$1,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: tagOf(splits[i]).$2,
+                                fontFamily: 'monospace',
+                                fontFamilyFallback: kMonoFallback,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              splits[i].shortName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: c.text,
+                                fontFamily: 'monospace',
+                                fontFamilyFallback: kMonoFallback,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            humanSize(splits[i].bytes),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: c.text2,
+                              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _statusLine(Inspection ins, bool canWriteObbs) {
+    final c = context.ok;
+    final text = canWriteObbs
+        ? '将写入 ${ins.obbs.length} 个 OBB 数据包'
+        : '无 OBB 数据包，由系统安装器直接接管';
+    return Row(
+      children: <Widget>[
+        Container(
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(color: canWriteObbs ? c.accent : c.ok, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 7),
+        Expanded(child: Text(text, style: TextStyle(fontSize: 11.5, color: c.text2))),
+      ],
+    );
+  }
+
+  Widget _installingView(Inspection? ins) {
+    final total = _totalBytes > 0 ? _totalBytes : (ins?.totalApkBytes ?? 0);
+    final written = (_percent * total).round();
+    return OkScreen(
+      <Widget>[
+        const OkTitle(
+          title: '正在安装',
+          lede: '已交给系统安装器，请保持屏幕常亮。',
+        ),
+        if (ins != null)
+          OkAppTile(
+            name: ins.displayName,
+            packageName: ins.packageName ?? '',
+            iconBytes: ins.icon,
+            chip: ins.isUpdate ? const OkChip(label: '覆盖') : null,
+          ),
+        OkProgress(
+          percent: _percent,
+          label: _progressFile.isEmpty ? _stage : '$_stage · $_progressFile',
+          detail: total == 0
+              ? null
+              : '${humanSize(written)} / ${humanSize(total)}',
+          eta: _percent >= 1.0 ? '等待系统确认' : '系统确认窗口关闭后会自动继续',
+        ),
+        if (_logs.isNotEmpty)
+          Expanded(
+            child: OkLogPanel(
+              lines: _logs,
+              fill: true,
+              anchorBottom: true,
+              maxHeight: MediaQuery.sizeOf(context).height * 0.34,
+              onCopy: _copyLogs,
+            ),
+          ),
+      ],
+      scrollable: false,
+      actions: <Widget>[
+        OkButton.primary(
+          label: '安装中…',
+          busy: true,
+          onTap: null,
+        ),
+        OkButton.outline(label: '复制日志', onTap: _copyLogs),
+      ],
+      footnote: '系统弹窗关闭后会自动接着装，不用重新选文件。',
+    );
+  }
+
+  bool get _blockedByRom =>
+      _resultMessage.contains('ABORTED') ||
+      _resultMessage.contains('BLOCKED') ||
+      _confirmBlocked;
+
+  Widget _resultView(bool success, Inspection? ins) {
+    final files = ins?.splits.length ?? 0;
+    final writeObbs = _withObbs && (_ins?.obbs.isNotEmpty ?? false);
+    return OkScreen(
+      <Widget>[
+        OkTitle(
+          title: success ? '安装完成' : '安装失败',
+          lede: success
+              ? '${ins?.displayName ?? '应用'} 已更新。'
+              : _blockedByRom
+                  ? '系统拒绝了安装，多半是后台弹窗被限制。'
+                  : '系统拒绝了这个安装，原因见下。',
+        ),
+        if (ins != null)
+          OkAppTile(
+            name: ins.displayName,
+            packageName: ins.packageName ?? '',
+            iconBytes: ins.icon,
+            chip: success
+                ? OkChip(label: ins.isUpdate ? '${ins.installedVersionName ?? '?'} → ${ins.versionName ?? '?'}' : (ins.versionName ?? ''),
+                    tone: OkChipTone.ok, dot: true)
+                : null,
+          ),
+        success
+            ? OkNotice(
+                tone: OkChipTone.ok,
+                code: 'INSTALL_SUCCEEDED',
+                title: '覆盖安装成功',
+                body: '签名与原应用一致，数据保留。',
+              )
+            : OkNotice(
+                code: _shortCode(_resultStatus, _resultMessage),
+                title: _failureTitle(_resultMessage),
+                body: _failureAdvice(_resultMessage),
+              ),
+        if (success)
+          OkKeyValue(
+            pairs: <(String, String)>[
+              ('耗时', '—'),
+              ('安装包', '$files 个${writeObbs ? ' · OBB ${_ins?.obbs.length} 个' : ''}'),
+              ('当前版本', ins == null ? '—' : '${ins.versionName ?? '未知'} (${ins.versionCode})'),
+            ],
+          )
+        else
+          OkKeyValue(
+            pairs: <(String, String)>[
+              ('发生时间', _nowHms()),
+              ('已写入', '$files 个安装包'),
+              ('尝试次数', '1 / 3'),
+            ],
+          ),
+        OkLogPanel(
+          lines: _logs.length > 4 ? _logs.sublist(_logs.length - 4) : _logs,
+          maxHeight: 220,
+          onCopy: _copyLogs,
+        ),
+      ],
+      actions: success
+          ? <Widget>[
+              OkButton.primary(
+                label: '打开应用',
+                icon: Icons.open_in_new_rounded,
+                onTap: _launch,
+              ),
+              OkButton.outline(label: '完成', onTap: _reset),
+            ]
+          : <Widget>[
+              OkButton.primary(
+                label: '再试一次',
+                icon: Icons.refresh_rounded,
+                onTap: () async {
+                  if (!_installAllowed) {
+                    await _engine.openInstallSettings();
+                    return;
+                  }
+                  await _install();
+                },
+              ),
+              OkButton.outline(
+                label: _blockedByRom ? '打开系统设置' : '换一个 XAPK',
+                onTap: () async {
+                  if (_blockedByRom) {
+                    await _engine.openInstallSettings();
+                  } else {
+                    _reset();
+                    await _pick();
+                  }
+                },
+              ),
+            ],
+      footnote: success
+          ? '数据包已就位，可以直接启动。'
+          : _blockedByRom
+              ? '设置路径：应用管理 → 特殊权限 → 安装未知应用'
+              : '换一个安装包再试，或换一台真机。',
+    );
+  }
+
+  String _nowHms() {
+    final n = DateTime.now();
+    return '${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}:${n.second.toString().padLeft(2, '0')}';
+  }
+
+  String _shortCode(String status, String message) {
+    if (message.contains('ABORTED')) return 'INSTALL_FAILED_ABORTED';
+    if (message.contains('INCOMPATIBLE')) return 'INSTALL_FAILED_INCOMPATIBLE';
+    if (message.contains('CONFLICT')) return 'INSTALL_FAILED_UPDATE_INCOMPATIBLE';
+    if (message.contains('NO_MATCHING_ABIS')) return 'INSTALL_FAILED_NO_MATCHING_ABIS';
+    return status.isEmpty ? 'INSTALL_FAILED' : status.toUpperCase();
+  }
+
+  String _failureTitle(String message) {
+    if (message.contains('ABORTED')) return '用户拒绝了本次安装';
+    if (message.contains('NO_MATCHING_ABIS')) return '与当前设备不兼容';
+    if (message.contains('UPDATE_INCOMPATIBLE')) return '签名冲突，需要先卸载';
+    if (message.contains('INCOMPATIBLE')) return '系统版本或架构不匹配';
+    return message.isEmpty ? '安装没有完成' : message;
+  }
+
+  String _failureAdvice(String message) {
+    if (message.contains('ABORTED')) {
+      return '允许「后台弹出界面」后重试；或在系统弹窗里点「安装」而不是返回。';
+    }
+    if (message.contains('NO_MATCHING_ABIS')) {
+      return '这个包只带了别的 CPU 架构（如 armeabi-v7a），模拟器或本机装不上。';
+    }
+    if (message.contains('UPDATE_INCOMPATIBLE')) {
+      return '已安装的应用签名不同。先卸载旧版，再装这个包。';
+    }
+    return '可以点上面的日志「复制」把原文发出来，便于定位。';
   }
 }
