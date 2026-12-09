@@ -46,16 +46,34 @@ android/app/src/main/kotlin/com/xapkinstaller/xapk_installer/
 
 ## 构建 APK
 
+推荐用仓库自带脚本 [tool/build.dart](tool/build.dart)：纯 Dart 实现，Windows / macOS / Linux
+行为一致，编译后自动重命名产物、归集到 `dist/`、打印体积与 sha256。
+
 ```bash
-flutter build apk --release     # 产物：build/app/outputs/flutter-apk/app-release.apk
-flutter build apk --debug       # 调试版：.../app-debug.apk
-flutter build apk --split-per-abi   # 按 ABI 拆分，体积更小
+dart run tool/build.dart                      # dist/XAPK-Installer-v1.0.1.apk
+dart run tool/build.dart --debug              # 调试版（文件名带 -debug）
+dart run tool/build.dart --split-per-abi      # 每个 ABI 一个包，文件名带架构
+dart run tool/build.dart --label "新名字"      # 同时改应用显示名（AndroidManifest label）
+dart run tool/build.dart --clean --install    # 先 clean，构建完直接 adb install -r
+dart run tool/build.dart --help               # 全部参数
+```
+
+产物命名规则：`<名称>-v<版本>[-<abi>][-debug].apk`，默认名称由 `pubspec.yaml` 的 `name`
+推导（`xapk_installer` → `XAPK-Installer`），版本来自 `pubspec.yaml` 的 `version`。
+单包构建时还会额外写一份 `<名称>-latest.apk`，方便脚本固定路径安装。
+
+也可以直接用 Flutter 原生命令：
+
+```bash
+flutter build apk --release     # build/app/outputs/flutter-apk/app-release.apk
+flutter build apk --debug
+flutter build apk --split-per-abi
 ```
 
 安装到设备：
 
 ```bash
-adb install -r build/app/outputs/flutter-apk/app-release.apk
+adb install -r dist/XAPK-Installer-latest.apk
 ```
 
 > release 目前复用 debug 签名（见 `android/app/build.gradle.kts`）。要对外分发请换成自己的

@@ -27,6 +27,13 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // 应用显示名走 manifest 占位符；tool/build.dart --label 会写 app/label.txt。
+        val labelFile = providers.fileContents(
+            rootProject.layout.projectDirectory.file("app/label.txt")
+        ).asText.orNull
+        manifestPlaceholders["appLabel"] =
+            labelFile?.trim()?.takeIf { it.isNotEmpty() } ?: "XAPK 安装器"
     }
 
     buildTypes {

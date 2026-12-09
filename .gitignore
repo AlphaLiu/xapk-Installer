@@ -65,3 +65,6 @@ desktop-legacy/tools/*.jar
 legacy-kotlin-scaffold/.gradle/
 legacy-kotlin-scaffold/build/
 legacy-kotlin-scaffold/local.properties
+
+# 构建脚本临时写入的应用显示名
+/android/app/label.txt
