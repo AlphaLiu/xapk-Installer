@@ -1098,15 +1098,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _resultView(bool success, Inspection? ins) {
     final files = ins?.splits.length ?? 0;
     final writeObbs = _withObbs && (_ins?.obbs.isNotEmpty ?? false);
+    final restored = ins == null;
     return OkScreen(
       <Widget>[
         OkTitle(
-          title: success ? '安装完成' : '安装失败',
-          lede: success
-              ? '${ins?.displayName ?? '应用'} 已更新。'
-              : _blockedByRom
-                  ? '系统拒绝了安装，多半是后台弹窗被限制。'
-                  : '系统拒绝了这个安装，原因见下。',
+          title: restored
+              ? (success ? '上次安装成功' : '上次安装失败')
+              : (success ? '安装完成' : '安装失败'),
+          lede: restored
+              ? (success ? '这是上一次的结果，换个安装包就能继续。' : _resultMessage)
+              : success
+                  ? '${ins.displayName} 已更新。'
+                  : _blockedByRom
+                      ? '系统拒绝了安装，多半是后台弹窗被限制。'
+                      : '系统拒绝了这个安装，原因见下。',
         ),
         if (ins != null)
           OkAppTile(
@@ -1130,15 +1135,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 title: _failureTitle(_resultMessage),
                 body: _failureAdvice(_resultMessage),
               ),
-        if (success)
+        if (!restored && success)
           OkKeyValue(
             pairs: <(String, String)>[
               if (_elapsedText != '—') ('耗时', _elapsedText),
-              ('安装包', ins == null ? '—' : '$files 个${writeObbs ? ' · OBB ${_ins?.obbs.length} 个' : ''}'),
-              ('当前版本', ins == null ? '—' : '${ins.versionName ?? '未知'} (${ins.versionCode})'),
+              ('安装包', '$files 个${writeObbs ? ' · OBB ${_ins?.obbs.length} 个' : ''}'),
+              ('当前版本', '${ins.versionName ?? '未知'} (${ins.versionCode})'),
             ],
           )
-        else
+        else if (!restored)
           OkKeyValue(
             pairs: <(String, String)>[
               ('发生时间', _nowHms()),
@@ -1146,21 +1151,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ('尝试次数', '1 / 3'),
             ],
           ),
-        OkLogPanel(
-          lines: _logs.length > 4 ? _logs.sublist(_logs.length - 4) : _logs,
-          maxHeight: 220,
-          onCopy: _copyLogs,
-        ),
+        if (_logs.isNotEmpty)
+          OkLogPanel(
+            lines: _logs.length > 4 ? _logs.sublist(_logs.length - 4) : _logs,
+            maxHeight: 220,
+            onCopy: _copyLogs,
+          ),
       ],
       actions: success
-          ? <Widget>[
-              OkButton.primary(
-                label: '打开应用',
-                icon: Icons.open_in_new_rounded,
-                onTap: _launch,
-              ),
-              OkButton.outline(label: '完成', onTap: _reset),
-            ]
+          ? (restored
+              ? <Widget>[
+                  OkButton.primary(
+                    label: '换个安装包',
+                    icon: Icons.folder_open_rounded,
+                    onTap: () async {
+                      _reset();
+                      await _pick();
+                    },
+                  ),
+                  OkButton.outline(label: '完成', onTap: _reset),
+                ]
+              : <Widget>[
+                  OkButton.primary(
+                    label: '打开应用',
+                    icon: Icons.open_in_new_rounded,
+                    onTap: _launch,
+                  ),
+                  OkButton.outline(label: '完成', onTap: _reset),
+                ])
           : <Widget>[
               OkButton.primary(
                 label: '再试一次',
@@ -1186,9 +1204,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ],
       footnote: success
-          ? (_ins?.obbs.isNotEmpty == true
-              ? '数据包已就位，可以直接启动。'
-              : '安装已完成，可以直接启动。')
+          ? (restored
+              ? '这是上一次的结果，换个安装包就能继续。'
+              : _ins?.obbs.isNotEmpty == true
+                  ? '数据包已就位，可以直接启动。'
+                  : '安装已完成，可以直接启动。')
           : _blockedByRom
               ? '设置路径：应用管理 → 特殊权限 → 安装未知应用'
               : '换一个安装包再试，或换一台真机。',
