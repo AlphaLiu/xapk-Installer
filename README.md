@@ -33,9 +33,15 @@ MIUI 默认会拦截「应用从后台拉起系统安装确认页」，表现为
 | 依赖 | 版本 |
 | --- | --- |
 | Flutter | 3.50+（Dart 3.14+） |
-| JDK | 17+ |
+| JDK | 17+，**最高 25** |
 | Android SDK | Platform 36 / Build-Tools 36 |
 | 设备 | Android 8.0+（minSdk 26），需开启 USB 调试 |
+
+JDK 有**上界**：Gradle 9.5 内置的 Groovy 3 读不了 Java 26+ 的 class 文件，而依赖链里
+`shared_preferences_android` 引入的插件 `jni` 的 Android 端仍是 Groovy 脚本，用 JDK 26/27
+构建会在语义分析阶段报 `Unsupported class file major version`。`tool/build.dart` 会自动为
+Gradle 挑一个兼容的 JDK，无需手动改 `JAVA_HOME`；直接跑 `flutter build apk` 时请自行用
+`flutter config --jdk-dir=<JDK 25 路径>` 指过去。
 
 ```bash
 flutter pub get
