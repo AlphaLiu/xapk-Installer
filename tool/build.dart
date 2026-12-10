@@ -202,6 +202,7 @@ Future<int> _run(String exe, List<String> args, String cwd) async {
       exe,
       args,
       workingDirectory: cwd,
+      environment: await _environmentFor(exe),
       runInShell: true,
     );
   } on ProcessException catch (e) {
@@ -216,6 +217,91 @@ Future<int> _run(String exe, List<String> args, String cwd) async {
     process.stderr.transform(decoder).listen(stderr.write).asFuture<void>(),
   ]);
   return process.exitCode;
+}
+
+/// Gradle 9.5 内置的 Groovy 3 读不了 Java 26+ 的 class 文件，而插件 jni 的 Android 端
+/// 仍是 Groovy 脚本，导致 JDK 27 下构建在语义分析阶段报 “Unsupported class file
+/// major version”。若当前 JDK 过新，就在这台机器上找一个兼容的 JDK 交给 Gradle，
+/// 这样无论 shell 的 JAVA_HOME 是什么，构建都能继续（本机没有时保持原样并让 Gradle 报错）。
+const _maxGradleJava = 25;
+
+Future<Map<String, String>?> _environmentFor(String exe) async {
+  if (!exe.contains('flutter')) return null;
+  final home = await _compatibleJavaHome();
+  if (home == null) return null;
+  return {...Platform.environment, 'JAVA_HOME': home};
+}
+
+Future<String?> _compatibleJavaHome() async {
+  final current = Platform.environment['JAVA_HOME'];
+  final currentMajor = current != null
+      ? await _javaMajor('$current/bin/java')
+      : await _javaMajor('java');
+  if (currentMajor != null && currentMajor <= _maxGradleJava) return null;
+
+  final candidates = <String>[
+    if (Platform.environment['XAPK_GRADLE_JAVA_HOME'] case final String override) override,
+    if (Platform.isMacOS) ...await _macOsJavaHomes(),
+    ...await _scanJavaHomes(),
+  ];
+  for (final candidate in candidates) {
+    final major = await _javaMajor('$candidate/bin/java');
+    if (major == null || major > _maxGradleJava) continue;
+    stdout.writeln('▸ Gradle 使用 Java $major：$candidate（当前 Java ${currentMajor ?? '未知'} 过新，会导致构建脚本解析失败）');
+    return candidate;
+  }
+  stderr.writeln(
+    '✗ 当前 Java ${currentMajor ?? '未知'} 过新，Gradle 需要 Java $_maxGradleJava 或更低。'
+    '请安装 JDK $_maxGradleJava 并执行 flutter config --jdk-dir=<路径>。',
+  );
+  return null;
+}
+
+Future<List<String>> _macOsJavaHomes() async {
+  try {
+    final result = await Process.run('/usr/libexec/java_home', ['-V']);
+    return [
+      for (final line in '${result.stderr}'.split('\n'))
+        if (RegExp(r'^ +\d+').hasMatch(line))
+          if (RegExp(r'(/\S+)$').firstMatch(line)?.group(1) case final String path) path,
+    ];
+  } on ProcessException {
+    return const [];
+  }
+}
+
+/// 手工解压的 JDK 不会注册到 java_home，按常见目录兜底扫描。
+Future<List<String>> _scanJavaHomes() async {
+  final home = Platform.environment['HOME'];
+  if (home == null) return const [];
+  final roots = <Directory>[
+    Directory('$home/.jdks'),
+    Directory('$home/Library/Java/JavaVirtualMachines'),
+  ];
+  final found = <String>[];
+  for (final root in roots) {
+    if (!root.existsSync()) continue;
+    for (final entity in root.listSync()) {
+      if (entity is! Directory) continue;
+      for (final candidate in [entity, Directory('${entity.path}/Contents/Home')]) {
+        if (File('${candidate.path}/bin/java').existsSync()) found.add(candidate.path);
+      }
+    }
+  }
+  return found;
+}
+
+/// 接受可执行文件的绝对路径，也接受裸命令名（交给 PATH 解析）。
+Future<int?> _javaMajor(String javaPath) async {
+  final isPath = javaPath.contains('/') || javaPath.contains(r'\');
+  if (isPath && !File(javaPath).existsSync()) return null;
+  try {
+    final result = await Process.run(javaPath, ['-version'], runInShell: true);
+    final match = RegExp(r'version "(?:1\.)?(\d+)').firstMatch('${result.stderr}${result.stdout}');
+    return match == null ? null : int.tryParse(match.group(1)!);
+  } on ProcessException {
+    return null;
+  }
 }
 
 class _Pubspec {
