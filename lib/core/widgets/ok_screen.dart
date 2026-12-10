@@ -16,6 +16,9 @@ class OkScreen extends StatelessWidget {
   final List<Widget> sections;
   final List<Widget>? actions;
   final String? footnote;
+
+  /// Whether the sections scroll. Flexible sections (`Expanded`/`Flexible`)
+  /// need a bounded column, so they are only legal when this is false.
   final bool scrollable;
   final bool pinActions;
 
@@ -27,11 +30,12 @@ class OkScreen extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        for (int i = 0; i < sections.length; i++)
-          Padding(
-            padding: EdgeInsets.only(bottom: i == sections.length - 1 ? 0 : 14),
-            child: sections[i],
-          ),
+        // Sections stay direct Column children: wrapping them in Padding would
+        // turn a section that is Expanded/Flexible into invalid parent data.
+        for (int i = 0; i < sections.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(height: 14),
+          sections[i],
+        ],
       ],
     );
 
