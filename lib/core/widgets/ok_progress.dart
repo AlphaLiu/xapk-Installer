@@ -90,15 +90,24 @@ class OkProgress extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   if (detail != null)
-                    Text(
-                      detail!,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: c.text2,
-                        fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                    // Detail and eta are free-form labels; let the detail give
+                    // way so a long pair never overflows a narrow card.
+                    Expanded(
+                      child: Text(
+                        detail!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: c.text2,
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
                       ),
-                    ),
-                  const Spacer(),
+                    )
+                  else
+                    const Spacer(),
                   if (eta != null)
                     Text(eta!, style: TextStyle(fontSize: 11.5, color: c.text2)),
                 ],
