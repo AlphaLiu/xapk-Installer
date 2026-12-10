@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../core/theme/ok_colors.dart';
 import '../../../../core/theme/theme_view_model.dart';
 import '../../../../core/widgets/ok_theme_button.dart';
+import '../../../../core/widgets/ok_toast.dart';
 import '../../../../core/widgets/ok_top_bar.dart';
 import '../../domain/repositories/installer_repository.dart';
 import '../view_models/installer_view_model.dart';
@@ -56,9 +57,7 @@ class _InstallerViewState extends State<InstallerView>
 
   void _showMessage(String message) {
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(SnackBar(content: Text(message)));
+    showOkToast(context, message);
   }
 
   Future<void> _copyLogs() async {

@@ -77,15 +77,5 @@ ThemeData _build(OkColors c, Brightness b) {
         textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
       ),
     ),
-    snackBarTheme: SnackBarThemeData(
-      behavior: SnackBarBehavior.floating,
-      backgroundColor: c.isDark ? c.card : const Color(0xFF2A2B31),
-      contentTextStyle: TextStyle(
-        color: c.isDark ? c.text : Colors.white,
-        fontSize: 13,
-      ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-    ),
   );
 }

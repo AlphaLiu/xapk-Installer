@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/ok_colors.dart';
 import '../theme/theme_view_model.dart';
+import 'ok_toast.dart';
 
 /// Theme switcher: the icon reflects the current mode and a tap cycles it.
 class OkThemeButton extends StatelessWidget {
@@ -19,16 +20,7 @@ class OkThemeButton extends StatelessWidget {
         child: InkWell(
           onTap: () async {
             await controller.cycle();
-            if (context.mounted) {
-              final messenger = ScaffoldMessenger.maybeOf(context);
-              messenger?.hideCurrentSnackBar();
-              messenger?.showSnackBar(
-                SnackBar(
-                  duration: const Duration(milliseconds: 1100),
-                  content: Text('主题：${controller.label}'),
-                ),
-              );
-            }
+            if (context.mounted) showOkToast(context, '主题：${controller.label}');
           },
           customBorder: const CircleBorder(),
           child: Container(
