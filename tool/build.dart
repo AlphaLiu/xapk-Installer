@@ -251,8 +251,9 @@ Future<String?> _compatibleJavaHome() async {
     return candidate;
   }
   stderr.writeln(
-    '✗ 当前 Java ${currentMajor ?? '未知'} 过新，Gradle 需要 Java $_maxGradleJava 或更低。'
-    '请安装 JDK $_maxGradleJava 并执行 flutter config --jdk-dir=<路径>。',
+    '✗ 找不到 Java ${currentMajor ?? '（已安装的版本无法识别）'} 与 Gradle 兼容的 JDK，'
+    '需要 Java $_maxGradleJava 或更低。请安装 JDK $_maxGradleJava 并执行 '
+    'flutter config --jdk-dir=<路径>。',
   );
   return null;
 }
