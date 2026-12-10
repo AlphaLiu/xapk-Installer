@@ -26,14 +26,22 @@ flutter run                     # 热重载调试
 adb logcat -s XapkInstaller:D   # 原生侧日志
 ```
 
-代码结构：
+代码结构（Feature-First + 分层 + MVVM）：
 
 ```
-lib/main.dart                 入口
-lib/src/theme.dart            深色琥珀主题
-lib/src/models.dart           Inspection / SplitPart / ObbPart
-lib/src/engine.dart           MethodChannel + EventChannel 封装
-lib/src/home_page.dart        界面与安装状态机
+lib/
+  main.dart                      入口：读取主题偏好、装配依赖
+  app.dart                       应用根：主题、路由表、系统栏样式
+  app_router.dart                composition root：路由表
+  core/
+    theme/                       设计令牌、主题、主题持久化、ThemeViewModel
+    utils/                       纯工具（字节格式化）
+    widgets/                     全局通用组件（Ok* 组件库）
+  features/installer/
+    data/                        Channel 数据源、DTO、仓库实现
+    domain/                      实体、仓库接口、领域异常
+    presentation/                页面、ViewModel、失败文案映射、特性组件
+test/                            与 lib/ 镜像的单元测试
 android/app/src/main/kotlin/com/xapkinstaller/xapk_installer/
   MainActivity.kt             通道注册、SAF 选文件、生命周期
   Axml.kt                     二进制 AndroidManifest.xml 解析

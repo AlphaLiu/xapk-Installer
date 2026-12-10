@@ -1,61 +1,22 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
-import 'src/home_page.dart';
-import 'src/theme.dart';
+import 'app.dart';
+import 'core/theme/shared_preferences_theme_mode_store.dart';
+import 'core/theme/theme_view_model.dart';
+import 'features/installer/data/datasources/installer_platform_data_source.dart';
+import 'features/installer/data/repositories/installer_repository_impl.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const XapkInstallerApp());
-}
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
-class XapkInstallerApp extends StatefulWidget {
-  const XapkInstallerApp({super.key});
+  final themeViewModel =
+      ThemeViewModel(SharedPreferencesThemeModeStore());
+  await themeViewModel.load();
 
-  @override
-  State<XapkInstallerApp> createState() => _XapkInstallerAppState();
-}
-
-class _XapkInstallerAppState extends State<XapkInstallerApp> {
-  final ThemeController _theme = ThemeController();
-
-  @override
-  void initState() {
-    super.initState();
-    _theme.load();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _theme,
-      builder: (BuildContext context, Widget? _) {
-        return MaterialApp(
-          title: 'XAPK 安装器',
-          debugShowCheckedModeBanner: false,
-          theme: buildLightTheme(),
-          darkTheme: buildDarkTheme(),
-          themeMode: _theme.mode,
-          themeAnimationDuration: const Duration(milliseconds: 240),
-          themeAnimationCurve: Curves.easeOutCubic,
-          builder: (BuildContext context, Widget? child) {
-            final dark = Theme.of(context).brightness == Brightness.dark;
-            return AnnotatedRegion<SystemUiOverlayStyle>(
-              value: SystemUiOverlayStyle(
-                statusBarColor: Colors.transparent,
-                statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
-                statusBarBrightness: dark ? Brightness.dark : Brightness.light,
-                systemNavigationBarColor:
-                    Theme.of(context).extension<OkColors>()!.bg,
-                systemNavigationBarIconBrightness:
-                    dark ? Brightness.light : Brightness.dark,
-              ),
-              child: child ?? const SizedBox.shrink(),
-            );
-          },
-          home: HomePage(themeController: _theme),
-        );
-      },
-    );
-  }
+  final repository = InstallerRepositoryImpl(InstallerPlatformDataSource());
+  runApp(
+    XapkInstallerApp(repository: repository, themeViewModel: themeViewModel),
+  );
 }
