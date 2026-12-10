@@ -15,6 +15,12 @@ class OkTopBar extends StatelessWidget {
   final String title;
   final String? subtitle;
   final Widget? trailing;
+
+  /// Back affordance, shown only when the page has no other way back.
+  ///
+  /// Screens whose footer already ends the flow (a "完成" button, a reset in
+  /// the secondary action) pass null: a second escape doing the same thing
+  /// reads as indecision rather than a shortcut.
   final VoidCallback? onBack;
 
   @override

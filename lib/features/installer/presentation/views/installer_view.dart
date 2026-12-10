@@ -7,6 +7,7 @@ import '../../../../core/widgets/ok_theme_button.dart';
 import '../../../../core/widgets/ok_toast.dart';
 import '../../../../core/widgets/ok_top_bar.dart';
 import '../../domain/repositories/installer_repository.dart';
+import '../installer_messages.dart';
 import '../view_models/installer_view_model.dart';
 import 'installer_gate_view.dart';
 import 'installer_idle_view.dart';
@@ -73,6 +74,7 @@ class _InstallerViewState extends State<InstallerView>
       listenable: _viewModel,
       builder: (BuildContext context, Widget? child) {
         final phase = _viewModel.phase;
+        final returnsHome = _screenReturnsHome(phase);
         return Scaffold(
           backgroundColor: c.bg,
           body: SafeArea(
@@ -81,8 +83,7 @@ class _InstallerViewState extends State<InstallerView>
                 OkTopBar(
                   title: 'XAPK 安装器',
                   subtitle: _viewModel.deviceLabel,
-                  onBack:
-                      phase == InstallerPhase.idle ? null : _viewModel.reset,
+                  onBack: returnsHome ? null : _viewModel.reset,
                   trailing: OkThemeButton(controller: widget.themeViewModel),
                 ),
                 Expanded(
@@ -101,6 +102,30 @@ class _InstallerViewState extends State<InstallerView>
         );
       },
     );
+  }
+
+  /// Whether the screen for [phase] already ends with an action that leads back
+  /// to the first screen.
+  ///
+  /// The header arrow is hidden then: two escapes that do the same thing make a
+  /// screen look unsure about where it leads. Keep this in sync with the action
+  /// lists in the views; `installer_view_test.dart` pins the pairing.
+  bool _screenReturnsHome(InstallerPhase phase) {
+    return switch (phase) {
+      // The first screen itself, including the gate variant shown before the
+      // install permission is granted.
+      InstallerPhase.idle => true,
+      // "完成" resets the session.
+      InstallerPhase.done => true,
+      // "换一个安装包" resets before picking — except when the ROM swallowed the
+      // confirm dialog, where that slot offers system settings instead.
+      InstallerPhase.failed => !isRomBlocked(
+          _viewModel.resultMessage,
+          _viewModel.confirmationBlocked,
+        ),
+      // Review and progress screens only offer forward moves.
+      InstallerPhase.inspected || InstallerPhase.installing => false,
+    };
   }
 
   Widget _screenFor(InstallerPhase phase) {
