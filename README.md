@@ -84,5 +84,31 @@ flutter build apk --split-per-abi
 adb install -r dist/XAPK-Installer-latest.apk
 ```
 
-> release 目前复用 debug 签名（见 `android/app/build.gradle.kts`）。要对外分发请换成自己的
-> keystore，否则别人装不上你的后续版本。
+## Release 签名
+
+release 用项目自己的 keystore 签名，签名材料不进仓库：
+
+- `android/key.properties` —— 密钥库路径、别名与口令（已被 `android/.gitignore` 忽略）。
+- `android/keystore/xapk-installer.jks` —— PKCS12 密钥库（`*.jks` 同样被忽略）。
+
+`android/app/build.gradle.kts` 在构建 release 时读取 `android/key.properties`；文件缺失或字段
+不全时构建直接失败并给出提示，不会悄悄退回 debug 签名。debug / profile 构建不受影响。
+
+换机器或重新生成密钥库：
+
+```bash
+keytool -genkeypair -v \
+  -keystore android/keystore/xapk-installer.jks \
+  -alias xapk-installer -keyalg RSA -keysize 2048 -validity 10000 \
+  -storetype PKCS12
+```
+
+然后按 `android/key.properties.example` 填好 `android/key.properties`。
+
+> 妥善保存这份 keystore 和口令：一旦换签名，已安装的旧版本就无法覆盖升级。
+
+验证产物签名：
+
+```bash
+apksigner verify --print-certs dist/XAPK-Installer-latest.apk
+```
