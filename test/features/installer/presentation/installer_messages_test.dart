@@ -74,7 +74,7 @@ void main() {
     });
 
     test('produces readable titles and advice', () {
-      expect(failureTitle('INSTALL_FAILED_ABORTED'), '用户拒绝了本次安装');
+      expect(failureTitle('INSTALL_FAILED_ABORTED'), '安装被中断');
       expect(failureTitle(''), '安装没有完成');
       expect(
         failureAdvice('INSTALL_FAILED_ABORTED'),
@@ -86,11 +86,52 @@ void main() {
       );
     });
 
+    test('separates a swallowed dialog from a real cancel', () {
+      const swallowed = '安装确认弹窗没有弹出（ABORTED 3）';
+      const cancelled = '安装被取消（ABORTED 3）';
+
+      expect(failureTitle(swallowed), '安装弹窗被系统拦截');
+      expect(failureAdvice(swallowed), contains('后台弹出界面'));
+      expect(failureCode('failure', swallowed), 'INSTALL_FAILED_ABORTED');
+
+      expect(failureTitle(cancelled), '用户取消了本次安装');
+      expect(failureAdvice(cancelled), contains('重新发起安装'));
+    });
+
+    test('keeps a real cancel out of the ROM-block story', () {
+      const cancelled = '安装被取消（ABORTED 3）';
+      const swallowed = '安装确认弹窗没有弹出（ABORTED 3）';
+
+      expect(isUserCancelled(cancelled), isTrue);
+      expect(isRomBlocked(cancelled, false), isFalse);
+      expect(isRomBlocked(swallowed, false), isTrue);
+      expect(failureLede(cancelled, isRomBlocked(cancelled, false)), contains('点了取消'));
+      expect(
+        failureLede(swallowed, isRomBlocked(swallowed, false)),
+        contains('后台弹窗'),
+      );
+      expect(failureLede('INSTALL_FAILED_NO_MATCHING_ABIS', false), contains('原因见下'));
+    });
+
+    test('explains storage and platform blocks', () {
+      expect(
+        failureTitle('存储空间不足：解包需要约 1.2 GB'),
+        '存储空间不足',
+      );
+      expect(
+        failureTitle('被系统阻止（BLOCKED 4）'),
+        '被系统或安全应用拦截',
+      );
+      expect(
+        failureAdvice('被系统阻止（BLOCKED 4）'),
+        contains('纯净模式'),
+      );
+    });
+
     test('detects ROM confirmation blocks', () {
       expect(isRomBlocked('anything', true), isTrue);
       expect(isRomBlocked('INSTALL_FAILED_ABORTED', false), isTrue);
       expect(isRomBlocked('BLOCKED_BY_ROM', false), isTrue);
       expect(isRomBlocked('INSTALL_SUCCEEDED', false), isFalse);
-    });
-  });
+    });  });
 }

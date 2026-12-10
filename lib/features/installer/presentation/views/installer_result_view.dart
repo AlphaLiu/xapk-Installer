@@ -43,9 +43,7 @@ class InstallerResultView extends StatelessWidget {
               ? (success ? '这是上一次的结果，换个安装包就能继续。' : viewModel.resultMessage)
               : success
                   ? '${ins.displayName} 已更新。'
-                  : blockedByRom
-                      ? '系统拒绝了安装，多半是后台弹窗被限制。'
-                      : '系统拒绝了这个安装，原因见下。',
+                  : failureLede(viewModel.resultMessage, blockedByRom),
         ),
         if (ins != null)
           OkAppTile(

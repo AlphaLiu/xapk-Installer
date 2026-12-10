@@ -46,6 +46,14 @@ class InstallerViewModel extends ChangeNotifier {
 
   StreamSubscription<InstallerEvent>? _subscription;
   Timer? _confirmRetry;
+
+  /// Retry re-delays for a confirmation page the ROM swallowed silently.
+  static const _confirmRetryDelays = [
+    Duration(milliseconds: 600),
+    Duration(milliseconds: 1500),
+    Duration(milliseconds: 3000),
+  ];
+  int _confirmRetryAttempt = 0;
   DateTime? _installStartedAt;
   bool _disposed = false;
 
@@ -214,6 +222,8 @@ class InstallerViewModel extends ChangeNotifier {
     progressFile = '';
     totalBytes = current.totalApkBytes;
     confirmationBlocked = false;
+    _confirmRetry?.cancel();
+    _confirmRetryAttempt = 0;
     resultMessage = '';
     resultStatus = '';
     elapsedText = '—';
@@ -274,6 +284,7 @@ class InstallerViewModel extends ChangeNotifier {
 
   void reset() {
     _confirmRetry?.cancel();
+    _confirmRetryAttempt = 0;
     phase = InstallerPhase.idle;
     inspection = null;
     busy = false;
@@ -341,16 +352,46 @@ class InstallerViewModel extends ChangeNotifier {
         confirmationBlocked = blocked;
         if (blocked) {
           _log('permit', '系统确认页没有弹出，正在从当前界面重试');
+          _confirmRetryAttempt = 0;
+          _scheduleConfirmRetry();
+        } else {
+          _confirmRetryAttempt = 0;
           _confirmRetry?.cancel();
-          _confirmRetry = Timer(
-            const Duration(milliseconds: 700),
-            () => _repository.retryConfirmation().ignore(),
-          );
         }
       case InstallCompleted(:final result):
         unawaited(applyResult(result));
     }
     _notify();
+  }
+
+  /// ROM may swallow a background activity start without raising anything, so a
+  /// single retry is not enough: try a few times with growing delays.
+  void _scheduleConfirmRetry() {
+    if (_disposed) return;
+    if (_confirmRetryAttempt >= _confirmRetryDelays.length) {
+      _log('permit', '系统仍然没有弹出确认页，检查「后台弹出界面」权限后再试');
+      return;
+    }
+    final delay = _confirmRetryDelays[_confirmRetryAttempt++];
+    _confirmRetry?.cancel();
+    _confirmRetry = Timer(delay, () async {
+      if (_disposed) return;
+      var shown = false;
+      try {
+        shown = await _repository.retryConfirmation();
+      } on InstallerException catch (_) {
+        shown = false;
+      }
+      if (_disposed) return;
+      if (shown) {
+        _confirmRetryAttempt = 0;
+        confirmationBlocked = false;
+        _log('permit', '系统安装确认页已重新弹出');
+        _notify();
+      } else {
+        _scheduleConfirmRetry();
+      }
+    });
   }
 
   void _log(String phase, String message) {

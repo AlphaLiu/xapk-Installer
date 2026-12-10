@@ -177,6 +177,13 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onPause() {
+        // 提交安装后失去焦点，通常意味着系统安装确认页真的盖了上来；
+        // 结果广播靠这一点区分「用户点了取消」和「弹窗根本没出现」。
+        PendingInstall.onActivityPaused()
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
         PendingInstall.attach(this)

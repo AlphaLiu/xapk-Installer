@@ -53,6 +53,46 @@ object Bridge {
     }
 }
 
+/**
+ * 当前这次安装尝试的现场，供结果广播判断「失败到底发生在哪一步」。
+ *
+ * 没有它会看不出三种 ABORTED 的区别：我们自己放弃的会话、确认弹窗根本没弹出、
+ * 用户在系统弹窗里点了取消——三种都会被系统回同一个状态码。
+ */
+object InstallAttempt {
+    /** 当前会话号；-1 表示还没建会话。 */
+    @Volatile
+    var sessionId: Int = -1
+
+    /** 是否已经把会话交给系统（commit 成功）。 */
+    @Volatile
+    var committed: Boolean = false
+
+    /** 是否由我们主动 abandon——它产生的那条 ABORTED 是噪音，不能覆盖真实原因。 */
+    @Volatile
+    var abandonedByUs: Boolean = false
+
+    /** 正在做的阶段，失败文案里带上它才知道卡在哪。 */
+    @Volatile
+    var stage: String = ""
+
+    /** 已经报给用户的失败原因，非空时后续 ABORTED 直接忽略。 */
+    @Volatile
+    var failReason: String? = null
+
+    fun reset() {
+        sessionId = -1
+        committed = false
+        abandonedByUs = false
+        stage = ""
+        failReason = null
+    }
+
+    fun enter(stage: String) {
+        this.stage = stage
+    }
+}
+
 object Prefs {
     private fun sp(ctx: Context) = ctx.getSharedPreferences("xapk_installer", Context.MODE_PRIVATE)
 
@@ -198,11 +238,16 @@ class Installer(private val ctx: Context) {
 
     fun install(xapk: File, info: XapkInfo, withObbs: Boolean) {
         Thread {
+            InstallAttempt.reset()
+            PendingInstall.reset()
             var sessionId = -1
+            var committed = false
             try {
                 android.util.Log.d(
                     "XapkInstaller",
-                    "install() xapk=$xapk pkg=${info.packageName} splits=${info.splits.size} canInstall=${canInstall()}"
+                    "install() xapk=$xapk pkg=${info.packageName} splits=${info.splits.size} " +
+                        "canInstall=${canInstall()} device=${Build.MANUFACTURER}/${Build.MODEL} " +
+                        "android=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT}"
                 )
                 if (info.splits.isEmpty()) {
                     finish("failure", "XAPK 里没有找到 APK")
@@ -220,6 +265,20 @@ class Installer(private val ctx: Context) {
                 val files = ArrayList<File>()
                 var done = 0L
                 val directApk = xapk.name.endsWith(".apk", ignoreCase = true) && info.splits.size == 1
+                InstallAttempt.enter("解包")
+                if (!directApk) {
+                    // 解包会在缓存目录再放一份等大的副本；空间不够时早点说清楚，
+                    // 否则写到一半抛 IOException，用户只看到一句莫名其妙的失败。
+                    val free = extractDir.usableSpace
+                    val slack = 32L * 1024 * 1024
+                    if (free > 0 && free < totalBytes + slack) {
+                        finish(
+                            "failure",
+                            "存储空间不足：解包需要约 ${hSize(totalBytes)}，缓存目录只剩 ${hSize(free)}"
+                        )
+                        return@Thread
+                    }
+                }
                 if (directApk) {
                     Bridge.log("extract", "单个 APK，跳过解包")
                     files.add(xapk)
@@ -252,13 +311,16 @@ class Installer(private val ctx: Context) {
                 Bridge.progress("extract", totalBytes, totalBytes, "解包完成，共 ${files.size} 个 APK")
 
                 // 2) 提交安装会话
+                InstallAttempt.enter("创建安装会话")
                 val installer = pm.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 info.packageName?.let { params.setAppPackageName(it) }
                 val sessionId2 = installer.createSession(params)
                 sessionId = sessionId2
+                InstallAttempt.sessionId = sessionId2
                 android.util.Log.d("XapkInstaller", "session created id=$sessionId2")
                 installer.openSession(sessionId2).use { session ->
+                    InstallAttempt.enter("写入安装会话")
                     var wrote = 0L
                     for (f in files) {
                         Bridge.log("session", "写入 ${f.name} (${hSize(f.length())})")
@@ -279,27 +341,39 @@ class Installer(private val ctx: Context) {
                         }
                     }
                     Bridge.progress("session", totalBytes, totalBytes, "会话写入完成，等待系统确认")
+                    InstallAttempt.enter("提交安装")
                     val cb = Intent(ctx, InstallResultReceiver::class.java)
                         .setAction(InstallResultReceiver.ACTION_RESULT)
                         .putExtra("with_obbs", withObbs)
                         .putExtra("xapk_path", xapk.absolutePath)
+                        .putExtra("session_id", sessionId2)
                     val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                     val pi = PendingIntent.getBroadcast(ctx, sessionId2, cb, flags)
                     session.commit(pi.intentSender)
+                    committed = true
+                    InstallAttempt.committed = true
+                    PendingInstall.markAwaitingConfirm()
                     android.util.Log.d("XapkInstaller", "commit sent for session $sessionId2")
                     Bridge.log("session", "已提交，系统安装确认弹窗马上出现")
                 }
-                extractDir.deleteRecursively()
+                runCatching { extractDir.deleteRecursively() }
             } catch (t: Throwable) {
-                android.util.Log.e("XapkInstaller", "install failed: ${t.message}", t)
-                runCatching { if (sessionId >= 0) pm.packageInstaller.abandonSession(sessionId) }
-                finish("failure", t.message ?: t.toString())
+                android.util.Log.e("XapkInstaller", "install failed at ${InstallAttempt.stage}: ${t.message}", t)
+                val stage = InstallAttempt.stage.ifBlank { "准备安装" }
+                if (!committed && sessionId >= 0) {
+                    // 没提交成功的会话要主动释放，但这条 ABORTED 是我们自己制造的，
+                    // 记下来让结果广播忽略它，否则真实错误会被换成「用户拒绝了本次安装」。
+                    InstallAttempt.abandonedByUs = true
+                    runCatching { pm.packageInstaller.abandonSession(sessionId) }
+                }
+                finish("failure", "${stage}失败：${t.message ?: t.toString()}")
             }
         }.start()
     }
 
     private fun finish(status: String, message: String, pkg: String? = null) {
+        if (status == "failure") InstallAttempt.failReason = message
         Prefs.saveResult(ctx, status, message, pkg)
         Bridge.result(status, message, pkg)
     }
