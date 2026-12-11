@@ -204,7 +204,11 @@ class InstallResultReceiver : BroadcastReceiver() {
             }
             Prefs.saveResult(context, "success", "安装成功", pkg)
             Bridge.result("success", "安装成功", pkg)
-            runCatching { Toast.makeText(context, "安装成功", Toast.LENGTH_SHORT).show() }
+            // Flutter 还连着就由它的顶部 toast 呈现；只有界面已不在时才用系统
+            // Toast 兜底，避免同一个结果弹两次。
+            if (Bridge.sink == null) {
+                runCatching { Toast.makeText(context, "安装成功", Toast.LENGTH_SHORT).show() }
+            }
         } else {
             // 确认页出现过、应用也确实失焦过，才算用户真的看到了那个弹窗。
             val dialogSeen = confirmShown && sawPause
@@ -231,7 +235,9 @@ class InstallResultReceiver : BroadcastReceiver() {
             Prefs.saveResult(context, "failure", message, pkg)
             Bridge.result("failure", message, pkg)
             hint?.let { Bridge.log("session", it) }
-            runCatching { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
+            if (Bridge.sink == null) {
+                runCatching { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
+            }
         }
     }
 }

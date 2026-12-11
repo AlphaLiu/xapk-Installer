@@ -53,7 +53,9 @@ class _InstallerViewState extends State<InstallerView>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     _viewModel.refreshPermissions();
-    _viewModel.refreshLastResult();
+    // Only a result that landed while the app was away needs recovering here.
+    // Replaying an older one would toast the last success on every app switch.
+    if (_viewModel.isInstalling) _viewModel.refreshLastResult();
   }
 
   void _showMessage(String message) {

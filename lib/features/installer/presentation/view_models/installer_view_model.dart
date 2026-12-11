@@ -107,7 +107,9 @@ class InstallerViewModel extends ChangeNotifier {
   Future<void> refreshLastResult() async {
     try {
       final result = await _repository.getLastResult();
-      if (result != null) await applyResult(result);
+      // A restored result already has its own screen; toasting it would repeat
+      // "安装成功" every time the shell comes back to the foreground.
+      if (result != null) await applyResult(result, announce: false);
     } on InstallerException catch (error) {
       showMessage(error.message);
     }
@@ -301,7 +303,7 @@ class InstallerViewModel extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> applyResult(InstallResult result) async {
+  Future<void> applyResult(InstallResult result, {bool announce = true}) async {
     try {
       await _repository.keepScreenOn(false);
     } on InstallerException catch (_) {
@@ -328,7 +330,7 @@ class InstallerViewModel extends ChangeNotifier {
         logs.isNotEmpty &&
         logs.last.$3.contains(dedupeKey);
     if (!alreadyLogged) _log('result', resultMessage);
-    showMessage(resultMessage);
+    if (announce) showMessage(resultMessage);
     _notify();
   }
 

@@ -117,6 +117,11 @@ object Prefs {
             .apply()
     }
 
+    /** 把结果标记为已消费，避免下次回前台或冷启动时重复提示。 */
+    fun clearResult(ctx: Context) {
+        sp(ctx).edit().remove("last_status").remove("last_message").remove("last_package").apply()
+    }
+
     fun lastResult(ctx: Context): Map<String, Any?>? {
         val s = sp(ctx).getString("last_status", null) ?: return null
         val r = mapOf<String, Any?>(
@@ -125,7 +130,7 @@ object Prefs {
             "message" to sp(ctx).getString("last_message", ""),
             "package" to sp(ctx).getString("last_package", null),
         )
-        sp(ctx).edit().remove("last_status").remove("last_message").remove("last_package").apply()
+        clearResult(ctx)
         return r
     }
 }

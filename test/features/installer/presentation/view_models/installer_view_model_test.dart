@@ -272,6 +272,36 @@ void main() {
       expect(viewModel.resultMessage, 'INSTALL_FAILED_ABORTED');
     });
 
+    test('restored result fills the screen without announcing itself', () async {
+      repository.lastResult = const InstallResult(
+        succeeded: true,
+        status: 'success',
+        message: '安装成功',
+      );
+
+      await viewModel.refreshLastResult();
+
+      expect(viewModel.phase, InstallerPhase.done);
+      expect(viewModel.resultMessage, '安装成功');
+      expect(messages, isEmpty);
+    });
+
+    test('live result is announced once through the message channel', () async {
+      repository.controller.add(
+        const InstallCompleted(
+          InstallResult(
+            succeeded: true,
+            status: 'success',
+            message: '安装成功',
+          ),
+        ),
+      );
+      await _flushAsync();
+      await _flushAsync();
+
+      expect(messages, <String>['安装成功']);
+    });
+
     test('progress events update the bar without restarting install', () async {
       await viewModel.install();
       repository.controller.add(
